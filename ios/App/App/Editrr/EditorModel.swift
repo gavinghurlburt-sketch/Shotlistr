@@ -335,6 +335,10 @@ final class EditorModel {
     @ObservationIgnored private(set) var captureTempo: CaptureTempo?
     /// The creatrr song picked as the song, to bring in its timed lyrics.
     @ObservationIgnored private var pendingSongKey: String?
+    /// The creatrr songs the open edit's lyrics belong to, and its words as they last matched them
+    /// (a change since then is sent back to the song).
+    @ObservationIgnored private var songLinks: [SongLink] = []
+    @ObservationIgnored private var lyricsShared: [LyricWord] = []
 
     // MARK: Shoot
 
@@ -436,6 +440,8 @@ final class EditorModel {
 
     /// A fresh start for New video: nothing picked or recorded yet.
     func resetNewVideos() {
+        songLinks = []
+        lyricsShared = []
         pendingVideos = []
         pendingHints = [:]
         pickedVideoCount = 0
@@ -1039,15 +1045,21 @@ final class EditorModel {
         enterEditor()
         performancePage = true   // a new performance starts on its own page, to sync and cut
         // A creatrr song with its lyrics timed on its page: they come in already timed.
+        // The edit keeps sharing them: the song holds the timing for every edit made to it.
         var broughtLyrics = false
-        if let key = pendingSongKey, let track, lyrics.isEmpty {
-            let words = SongLyricsStore.words(key, at: track.shift)
-            if !words.isEmpty {
-                lyrics = words
-                syncLyrics()
-                broughtLyrics = true
+        songLinks = []
+        if let key = pendingSongKey, let track {
+            songLinks = [SongLink(key: key, from: 0, to: nil, at: track.shift)]
+            if lyrics.isEmpty {
+                let words = SongLyricsStore.words(key, at: track.shift)
+                if !words.isEmpty {
+                    lyrics = words
+                    syncLyrics()
+                    broughtLyrics = true
+                }
             }
         }
+        lyricsShared = lyrics
         createProject()
 
         let unsure = made.filter { $0.sync == .unsure }.count
@@ -1558,6 +1570,7 @@ final class EditorModel {
         project.filter = filter == .none ? nil : filter
         project.filterAmount = filter == .none || filterAmount >= 0.999 ? nil : filterAmount
         project.adjust = adjust.isOff ? nil : adjust
+        project.songLinks = songLinks.isEmpty ? nil : songLinks
         return project
     }
 
@@ -1576,6 +1589,8 @@ final class EditorModel {
     func saveNow(force: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
+        guard currentProject != nil else { return }
+        shareLyrics()
         guard let current = currentProject, var project = savedState() else { return }
         project.updated = current.updated
         guard force || project != current else { return }
@@ -1768,10 +1783,131 @@ final class EditorModel {
         enterEditor()
         if kind == .video { locked = false }
         notice = nil
+        linkLyrics(saved)
+    }
+
+    // MARK: Lyrics shared with the song
+
+    /// Opening an edit: its lyrics show the song's timing, wherever it was last changed. An older
+    /// edit made to a creatrr song is linked to it the first time (by the song's name).
+    private func linkLyrics(_ saved: SavedProject) {
+        let first = saved.songLinks == nil
+        songLinks = saved.songLinks ?? olderLink(saved)
+        lyricsShared = lyrics
+        guard !songLinks.isEmpty else { return }
+        guard let shared = sharedLyrics() else {
+            // The song has no words yet: this edit's words become the song's.
+            if first {
+                lyricsShared = []
+                saveNow()
+            }
+            return
+        }
+        guard shared != lyrics else {
+            if first { saveNow() }
+            return
+        }
+        if first && !lyrics.isEmpty {
+            // Its own timing isn't lost: Undo brings it back (and it then goes to the song).
+            history.append(snapshot())
+            notice = "This edit now shares its lyrics with the song, so it shows the song's timing. Undo to keep this edit's timing instead (the song and its other edits then get it)."
+        }
+        lyrics = shared
+        lyricsShared = shared
+        tapNext = min(tapNext, lyrics.count)
+        syncLyrics()
+        if first { saveNow() }
+    }
+
+    /// An edit saved before lyrics were shared: the creatrr song it was made to, when its name
+    /// matches exactly one song.
+    private func olderLink(_ saved: SavedProject) -> [SongLink] {
+        guard kind == .performance, saved.song != nil, let soundtrack,
+              let name = saved.songName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !name.isEmpty, name != "untitled song", name != "song" else { return [] }
+        var found: [CreatrrSong] = []
+        for song in CreatrrLibrary.songs() where song.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name {
+            found.append(song)
+        }
+        guard found.count == 1 else { return [] }
+        return [SongLink(key: found[0].key, from: 0, to: nil, at: soundtrack.shift)]
+    }
+
+    /// The edit's words with every linked song's words in place (nil: none of the songs has words).
+    /// Words outside the songs' stretches stay as they are.
+    private func sharedLyrics() -> [LyricWord]? {
+        var result: [LyricWord] = lyrics
+        var found = false
+        for link in songLinks {
+            let words: [LyricWord] = SongLyricsStore.words(link.key, from: link.from, to: link.to ?? .infinity, at: link.at)
+            if words.isEmpty { continue }
+            found = true
+            var others: [LyricWord] = []
+            for word in result where !link.covers(word.start) { others.append(word) }
+            others.append(contentsOf: words)
+            result = others
+        }
+        guard found else { return nil }
+        result.sort { $0.start < $1.start }
+        return result
+    }
+
+    /// The words of the edit that belong to one song.
+    private func linkedWords(_ words: [LyricWord], _ link: SongLink) -> [LyricWord] {
+        var result: [LyricWord] = []
+        for word in words where link.covers(word.start) { result.append(word) }
+        return result
+    }
+
+    /// On every save: words changed in this edit go back to their song, so every edit to it gets
+    /// them. Music that was moved or trimmed brings its song's words along to where it now plays.
+    private func shareLyrics() {
+        guard !songLinks.isEmpty else { return }
+        followMovedMusic()
+        guard lyrics != lyricsShared else { return }
+        for link in songLinks {
+            guard linkedWords(lyrics, link) != linkedWords(lyricsShared, link) else { continue }
+            SongLyricsStore.keep(lyrics, link: link, style: lyricStyle)
+        }
+        lyricsShared = lyrics
+    }
+
+    private func followMovedMusic() {
+        var kept: [SongLink] = []
+        var moved = false
+        for link in songLinks {
+            guard let id = link.music else {
+                kept.append(link)
+                continue
+            }
+            guard let sound = sounds.first(where: { $0.id == id }) else { continue }   // removed: unlinked
+            let now = SongLink(key: link.key, from: sound.from, to: sound.from + sound.length, at: sound.at, music: id)
+            if now != link {
+                // Its old words go; the song's words for where it plays now come in.
+                var others: [LyricWord] = []
+                for word in lyrics where !link.covers(word.start) { others.append(word) }
+                let words: [LyricWord] = SongLyricsStore.words(now.key, from: now.from, to: now.to ?? .infinity, at: now.at)
+                if !words.isEmpty {
+                    others.append(contentsOf: words)
+                    others.sort { $0.start < $1.start }
+                    lyrics = others
+                    moved = true
+                }
+            }
+            kept.append(now)
+        }
+        songLinks = kept
+        if moved {
+            lyricsShared = lyrics
+            tapNext = min(tapNext, lyrics.count)
+            syncLyrics()
+        }
     }
 
     func startOver() {
         saveNow()
+        songLinks = []
+        lyricsShared = []
         lastAuto = nil
         currentProject = nil
         wide = false
@@ -6342,13 +6478,16 @@ final class EditorModel {
         }
         let before = sounds.count
         await placeSound(source, name: name, from: from, length: length, effect: false)
-        // The song's lyrics timed on its page in creatrr come in with it (the section's words, for a
-        // section), unless the edit already has words.
-        guard sounds.count > before, let placed = sounds.last, lyrics.isEmpty else { return }
-        let words = SongLyricsStore.words(song.key, from: placed.from, to: placed.from + placed.length, at: placed.at)
-        guard !words.isEmpty else { return }
-        editLyrics { lyrics = words }
-        scheduleSave()
+        // The song's lyrics come in with it (the section's words, for a section), and stay shared:
+        // timing changed here goes back to the song, and to every edit that uses it.
+        guard sounds.count > before, let placed = sounds.last else { return }
+        let link = SongLink(key: song.key, from: placed.from, to: placed.from + placed.length, at: placed.at, music: placed.id)
+        shareLyrics()
+        songLinks.append(link)
+        defer { scheduleSave() }
+        guard let shared = sharedLyrics(), shared != lyrics else { return }
+        editLyrics { lyrics = shared }
+        lyricsShared = lyrics
         notice = "The song's lyrics came in, already timed."
     }
 

@@ -83,6 +83,9 @@ struct SavedProject: Codable, Equatable, Identifiable {
     var variations: [Variation]?
     /// The cut on screen (nil: the first).
     var activeVariation: UUID?
+    /// The creatrr songs this edit's lyrics belong to (nil: none, or an older edit not yet linked).
+    /// The song keeps the timing; the edit shows it and sends its changes back.
+    var songLinks: [SongLink]?
 }
 
 /// Music or a sound effect added on the edit page (a file from Files, or a creatrr song or section).

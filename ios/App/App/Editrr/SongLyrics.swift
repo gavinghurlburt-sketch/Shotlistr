@@ -60,6 +60,60 @@ enum SongLyricsStore {
     }
 }
 
+/// Where an edit's lyrics come from: a creatrr song, or one stretch of it (a section added as
+/// music). Timeline time = song time + `at` - `from`.
+struct SongLink: Codable, Equatable {
+    var key: String
+    /// Song time the stretch starts at.
+    var from: Double
+    /// Song time it stops at (nil: the whole song, as in a performance to it).
+    var to: Double?
+    /// Timeline time `from` lands at.
+    var at: Double
+    /// The added music it came with (nil: the edit's own song).
+    var music: UUID? = nil
+
+    var shift: Double { at - from }
+
+    /// Whether a word starting at this timeline time belongs to the song.
+    func covers(_ time: Double) -> Bool {
+        guard let to else { return true }
+        let end: Double = to - from + at
+        return time >= at - 0.01 && time < end
+    }
+}
+
+extension SongLyricsStore {
+    /// Puts an edit's words back into the song, in song time: the song's words in the linked
+    /// stretch are replaced by the edit's, and words outside it stay. An edit with no words there
+    /// changes nothing, so clearing one edit never empties the song.
+    static func keep(_ edit: [LyricWord], link: SongLink, style: LyricStyle?) {
+        var mine: [LyricWord] = []
+        for word in edit where link.covers(word.start) {
+            var moved = word
+            moved.start = max(0, word.start - link.shift)
+            moved.end = max(moved.start + 0.05, word.end - link.shift)
+            mine.append(moved)
+        }
+        guard !mine.isEmpty else { return }
+        let file = load(link.key)
+        let old: [LyricWord] = file?.words ?? []
+        let to: Double = link.to ?? Double.greatestFiniteMagnitude
+        var kept: [LyricWord] = []
+        var lastInside: LyricWord?
+        for word in old {
+            let inside: Bool = word.start >= link.from - 0.01 && word.start < to
+            if inside { lastInside = word } else { kept.append(word) }
+        }
+        // A section's last word gets a line break in an edit to end it; the song keeps its own.
+        if link.to != nil, let lastInside { mine[mine.count - 1].br = lastInside.br }
+        var all: [LyricWord] = kept
+        all.append(contentsOf: mine)
+        all.sort { $0.start < $1.start }
+        save(link.key, words: all, style: file?.style ?? style)
+    }
+}
+
 // MARK: - The song's lyrics page
 
 /// Times a creatrr song's words to the whole song: type or paste them, let the phone listen for
