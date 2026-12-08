@@ -382,6 +382,7 @@ final class SongLyricsModel: LyricTapping {
             tapSyllable += 1
             tapLastAt = at
             lyrics[current].end = max(lyrics[current].end, at + 0.25)
+            LyricTapGuard.pushAhead(&lyrics, after: current, songEnd: duration)
             return
         }
         guard lyrics.indices.contains(tapNext) else { return }
@@ -398,6 +399,7 @@ final class SongLyricsModel: LyricTapping {
                 lyrics[i - 1].end = max(lyrics[i - 1].start + 0.04, at)
             }
         }
+        LyricTapGuard.pushAhead(&lyrics, after: i, songEnd: duration)
         tapNext = i + 1
     }
 

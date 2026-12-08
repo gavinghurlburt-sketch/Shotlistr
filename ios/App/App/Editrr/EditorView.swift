@@ -1755,6 +1755,27 @@ enum LyricTapGuard {
         last = now
         return false
     }
+
+    /// The words still to tap that sit before the word just tapped (the auto timing had them too
+    /// early) move later, past it, keeping their spacing, so they don't pile up behind the tap.
+    /// It stops at the first word that's already clear, so timing further on stays as it was.
+    static func pushAhead(_ words: inout [LyricWord], after i: Int, songEnd: Double) {
+        guard words.indices.contains(i), words.indices.contains(i + 1) else { return }
+        let need: Double = words[i].end + 0.02
+        let delta: Double = need - words[i + 1].start
+        guard delta > 0 else { return }
+        let end: Double = songEnd > 0 ? songEnd : Double.greatestFiniteMagnitude
+        var j = i + 1
+        while j < words.count {
+            let clear: Bool = j > i + 1 && words[j].start >= words[j - 1].end
+            if clear { break }
+            let length: Double = max(0.04, words[j].end - words[j].start)
+            let start: Double = min(words[j].start + delta, end)
+            words[j].start = start
+            words[j].end = min(start + length, end)
+            j += 1
+        }
+    }
 }
 
 /// What the tap screen drives: an edit's lyrics, or a creatrr song's lyrics for the whole song.

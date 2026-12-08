@@ -4333,6 +4333,7 @@ final class EditorModel {
             tapSyllable += 1
             tapLastAt = at
             lyrics[current].end = max(lyrics[current].end, at + 0.25)
+            LyricTapGuard.pushAhead(&lyrics, after: current, songEnd: duration)
             lyricsLive.update(words: lyrics, style: lyricStyle)
             return
         }
@@ -4351,6 +4352,7 @@ final class EditorModel {
                 lyrics[i - 1].end = max(lyrics[i - 1].start + 0.04, at)
             }
         }
+        LyricTapGuard.pushAhead(&lyrics, after: i, songEnd: duration)
         tapNext = i + 1
         lyricSelected = i
         lyricsLive.update(words: lyrics, style: lyricStyle)
