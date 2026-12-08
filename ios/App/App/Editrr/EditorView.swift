@@ -660,6 +660,10 @@ struct EditingView: View {
     @State private var clipPicking = false
     @State private var clipSide: EditorModel.ClipSide = .after
     @State private var clipItems: [PhotosPickerItem] = []
+    /// Add more on the performance page: shoot more or pick from the gallery, and that pick.
+    @State private var addingMore = false
+    @State private var morePicking = false
+    @State private var moreItems: [PhotosPickerItem] = []
     /// Picking a clip for the + at the end of the video track: it goes after everything.
     @State private var endPicking = false
     @State private var endItems: [PhotosPickerItem] = []
@@ -915,6 +919,15 @@ struct EditingView: View {
             guard !chosen.isEmpty else { return }
             endItems = []
             Task { await model.addToEnd(chosen) }
+        }
+        // Add more from the gallery: new videos for the performance, lined up to the song.
+        .photosPicker(isPresented: $morePicking, selection: $moreItems,
+                      maxSelectionCount: max(1, EditorModel.maxLayers - model.laneCount),
+                      matching: .videos, preferredItemEncoding: .current, photoLibrary: .shared())
+        .onChange(of: moreItems) { _, chosen in
+            guard !chosen.isEmpty else { return }
+            moreItems = []
+            Task { await model.addFromGallery(chosen) }
         }
         // The bottom +: music or a sound effect from Files, or a creatrr song or section, at the playhead.
         .fileImporter(isPresented: $soundFiles, allowedContentTypes: [.audio]) { result in
@@ -1395,9 +1408,21 @@ struct EditingView: View {
             fxTool
             ToolItem(icon: "wand.and.stars", text: "Auto edit") { autoEditing = true }
             shuffleTool
-            // Film more takes to the song; they come in as new videos, lined up.
-            ToolItem(icon: "video.badge.plus", text: "Film more", enabled: model.canFilmMore,
-                     spoken: "Film more takes to the song. They come in lined up") { model.filmMore() }
+            // Add more: film more takes to the song, or pick videos from Photos. Either way they
+            // come in as new videos, lined up to the song.
+            ToolItem(icon: "video.badge.plus", text: "Add more", enabled: model.canAddMore,
+                     spoken: "Add more videos: film more takes, or pick them from your gallery. They come in lined up") {
+                model.pause()
+                addingMore = true
+            }
+            .confirmationDialog("Add more videos", isPresented: $addingMore, titleVisibility: .visible) {
+                if model.canFilmMore {
+                    Button("Shoot more") { model.filmMore() }
+                }
+                Button("From your gallery") { morePicking = true }
+            } message: {
+                Text("They come in as new videos, lined up to the song. Your cuts stay as they are.")
+            }
             // Remix: another cut from the same takes, kept as its own post. This cut stays.
             ToolItem(icon: "square.stack.3d.up", text: "Remix", enabled: model.busy == nil,
                      spoken: "Remix: make another cut as a new post. This one stays as it is") {

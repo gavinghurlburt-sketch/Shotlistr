@@ -481,6 +481,85 @@ final class EditorModel {
         kind == .performance && soundtrack != nil && songSource != nil && laneCount < Self.maxLayers && busy == nil
     }
 
+    /// A performance to a song, with room for another video (filmed or from the gallery).
+    var canAddMore: Bool {
+        kind == .performance && soundtrack != nil && laneCount < Self.maxLayers && busy == nil
+    }
+
+    /// Add more from the gallery: each picked video goes on as a new video, lined up to the song
+    /// by its sound (slowed down or sped up when that's how it fits). The cut stays as it is.
+    func addFromGallery(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty, kind == .performance, let soundtrack, let project = currentProject else { return }
+        let room = Self.maxLayers - laneCount
+        guard room > 0 else {
+            notice = "\(Self.maxLayers) lanes is the most (videos and text together)."
+            return
+        }
+        let wanted = Array(items.prefix(room))
+        guard Disk.hasRoom(for: Int64(200 + 100 * wanted.count) * Disk.megabyte) else {
+            problem = Disk.fullMessage
+            return
+        }
+        pause()
+        problem = nil
+        busy = wanted.count == 1 ? "Lining up your video…" : "Lining up \(wanted.count) videos…"
+        defer { busy = nil }
+        let before = snapshot()
+        let picked = await PhotosLoader.load(wanted)
+        let target = soundtrack.sound
+        var added = 0
+        var unsure = 0
+        for pick in picked where laneCount < Self.maxLayers {
+            guard var layer = try? await Self.makeLayer(id: layers.count, from: pick.asset) else { continue }
+            layer.sound = try? await SoundReader.read(layer.asset)
+            var placed = false
+            if let sound = layer.sound, let target {
+                let found = await Task.detached(priority: .userInitiated) { () -> (speed: Double, match: SoundMatch?) in
+                    TakeSpeed.best(sound, main: LineUp.prepare(target), second: FluxLineUp.prepare(target),
+                                   tryOthers: true)
+                }.value
+                var match = found.match
+                if found.speed != 1 {
+                    if let changed = await Self.withSpeed(layer, found.speed) { layer = changed } else { match = nil }
+                }
+                let heard = layer.sound ?? sound
+                let lead = layer.trackStart - heard.start
+                // Reference seconds to timeline seconds, as when changing a video's speed.
+                let toTimeline = target.start + soundtrack.shift + lead
+                if let found = match {
+                    let fixed = SongFirst.fix(found, start: lead)
+                    layer.offset = fixed.lag + toTimeline
+                    layer.alternatives = fixed.others.map { $0 + toTimeline }
+                    layer.sync = fixed.sure ? .matched : .unsure
+                    placed = true
+                }
+            }
+            if !placed {
+                // No place found by sound: it starts at Start, ready to drag where it goes.
+                layer.offset = inPoint
+                layer.sync = layer.sound == nil ? .noSound : .unsure
+                unsure += 1
+            }
+            layer.video = videoSources.count
+            videoSources.append(ProjectStore.adopt(pick.source, into: project.id))
+            layers.append(layer)
+            added += 1
+        }
+        guard added > 0 else {
+            problem = "Those videos couldn't be opened. Try picking them again."
+            return
+        }
+        history.append(before)
+        future = []
+        rebuildAll()
+        scheduleSave()
+        let left = items.count - added
+        var line = added == 1 ? "1 video added as video \(layers.count)." : "\(added) videos added."
+        if unsure > 0 { line += unsure == 1 ? " One didn't match the song, so it starts at Start." : " \(unsure) didn't match the song, so they start at Start." }
+        if left > 0 { line += " \(Self.maxLayers) lanes is the most, so \(left) didn't fit." }
+        notice = line + " Cut to it, or run Auto edit again."
+    }
+
     /// Film more: opens the camera at the song, where this edit's In point is.
     func filmMore() {
         guard canFilmMore, let soundtrack else {
