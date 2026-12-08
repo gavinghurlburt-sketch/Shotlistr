@@ -477,6 +477,90 @@ enum LyricSyllables {
         }
         return min(6, max(1, groups))
     }
+
+    /// The word cut into its syllables, one piece a tap ("driving": "dri", "ving"), so the tap
+    /// screen can light up the syllable being sung. Rough, like the count.
+    static func pieces(_ word: LyricWord) -> [String] { pieces(word.text, into: count(word)) }
+
+    static func pieces(_ text: String, into n: Int) -> [String] {
+        let chars: [Character] = Array(text)
+        guard n > 1, chars.count > 1 else { return [text] }
+        let low: [Character] = chars.map { String($0).lowercased().first ?? $0 }
+        let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
+        // The vowel groups, as for the count.
+        var groups: [Range<Int>] = []
+        var start: Int? = nil
+        var firstLetter = true
+        for i in low.indices {
+            let ch = low[i]
+            guard ch.isLetter else {
+                if let from = start { groups.append(from..<i); start = nil }
+                continue
+            }
+            let vowel = vowels.contains(ch) && !(ch == "y" && firstLetter)
+            firstLetter = false
+            if vowel, start == nil { start = i }
+            if !vowel, let from = start { groups.append(from..<i); start = nil }
+        }
+        if let from = start { groups.append(from..<low.count) }
+        // A silent e or -ed isn't a syllable of its own.
+        if groups.count > 1, guess(text) < groups.count { groups.removeLast() }
+        // Where to cut between two vowel groups: before a lone consonant ("dri-ving"), between two
+        // ("guil-ty"), never through th, ch, sh and the like ("eve-ry-thing"), and before a
+        // consonant and -le at the end ("peo-ple", "lit-tle").
+        let pairs: Set<String> = ["th", "ch", "sh", "ph", "wh", "ck", "gh", "qu"]
+        let lettersEnd: Int = (low.lastIndex(where: { $0.isLetter }) ?? (low.count - 1)) + 1
+        var cuts: [Int] = []
+        if groups.count > 1 {
+            for k in 0..<(groups.count - 1) {
+                let a = groups[k]
+                let b = groups[k + 1]
+                let gap: Int = b.lowerBound - a.upperBound
+                let run = String(low[a.upperBound..<b.lowerBound])
+                let endsInLe: Bool = k == groups.count - 2 && b.upperBound == lettersEnd
+                    && b.count == 1 && low[b.lowerBound] == "e" && run.hasSuffix("l")
+                if gap <= 1 {
+                    cuts.append(a.upperBound)
+                } else if endsInLe {
+                    cuts.append(b.lowerBound - 2)
+                } else if pairs.contains(String(run.prefix(2))) {
+                    cuts.append(gap >= 3 ? a.upperBound + 2 : a.upperBound)
+                } else {
+                    cuts.append(a.upperBound + 1)
+                }
+            }
+        }
+        var pieces: [String] = []
+        var from = 0
+        for cut in cuts + [chars.count] where cut > from {
+            pieces.append(String(chars[from..<cut]))
+            from = cut
+        }
+        // As many pieces as taps: the shortest join a neighbour, or the longest splits in two.
+        while pieces.count > n {
+            var i = 0
+            for k in pieces.indices where pieces[k].count < pieces[i].count { i = k }
+            let j: Int
+            if i == 0 {
+                j = 1
+            } else if i == pieces.count - 1 {
+                j = i - 1
+            } else {
+                j = pieces[i - 1].count <= pieces[i + 1].count ? i - 1 : i + 1
+            }
+            let lo = min(i, j)
+            pieces.replaceSubrange(lo...(lo + 1), with: [pieces[lo] + pieces[lo + 1]])
+        }
+        while pieces.count < n {
+            var i = 0
+            for k in pieces.indices where pieces[k].count > pieces[i].count { i = k }
+            let piece: [Character] = Array(pieces[i])
+            guard piece.count > 1 else { break }
+            let half = piece.count / 2
+            pieces.replaceSubrange(i...i, with: [String(piece[..<half]), String(piece[half...])])
+        }
+        return pieces.isEmpty ? [text] : pieces
+    }
 }
 
 enum LyricText {

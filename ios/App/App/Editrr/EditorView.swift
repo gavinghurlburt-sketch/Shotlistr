@@ -1791,7 +1791,7 @@ extension EditorModel: LyricTapping {}
 /// Tap the lyrics' timing, full screen: the song's waveform and the word blocks on top (they
 /// move as you tap), then the words: the one before in green with a check, the one being recorded
 /// big in yellow, and the ones coming up in white. A word of more than one syllable takes a tap
-/// for each (its dots fill as you tap). Stop stops the song mid-tapping; Previous steps back a word
+/// for each: only the syllable being sung is yellow, and its dots fill as you tap. Stop stops the song mid-tapping; Previous steps back a word
 /// at a time to tap again from there; Play back plays it all to check before Done; Start over takes
 /// them all off. A tall pad for each thumb at the bottom.
 struct LyricTapScreen<Model: LyricTapping, Top: View>: View {
@@ -1807,7 +1807,6 @@ struct LyricTapScreen<Model: LyricTapping, Top: View>: View {
         let count = model.lyricTapCount
         let spoken: String = checking ? "Back to tapping" : (playing ? "Next word or syllable now" : "Play")
         let idle: String = checking ? "Back to tapping" : "Play"
-        let trigger: Int = count * 8 + model.tapSyllable
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 12) {
@@ -1820,10 +1819,10 @@ struct LyricTapScreen<Model: LyricTapping, Top: View>: View {
                 tryAgainRow(count: count)
                 // A pad for each thumb: either one taps.
                 HStack(spacing: 10) {
-                    TapPad(playing: playing, idle: idle, spoken: spoken, trigger: trigger,
-                           height: 170) { model.lyricTap() }
-                    TapPad(playing: playing, idle: idle, spoken: spoken, trigger: trigger,
-                           height: 170) { model.lyricTap() }
+                    TapPad(playing: playing, idle: idle, spoken: spoken, trigger: 0,
+                           height: 170) { tap() }
+                    TapPad(playing: playing, idle: idle, spoken: spoken, trigger: 0,
+                           height: 170) { tap() }
                 }
             }
             .padding(.horizontal, 12)
@@ -1834,7 +1833,21 @@ struct LyricTapScreen<Model: LyricTapping, Top: View>: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showTip)
-        .onAppear { if EditorTip.lyricTap.firstTime() { showTip = true } }
+        .onAppear {
+            TapQueueLook.readyBumps()
+            if EditorTip.lyricTap.firstTime() { showTip = true }
+        }
+    }
+
+    /// A pad tap: a firm bump when a new word starts, a lighter one for each syllable after it,
+    /// right as the thumb lands (none for a tap that didn't count, like a double hit).
+    private func tap() {
+        let before: Int = model.lyricTapCount * 8 + model.tapSyllable
+        model.lyricTap()
+        guard model.isPlaying, !model.tapChecking else { return }
+        let after: Int = model.lyricTapCount * 8 + model.tapSyllable
+        guard after != before else { return }
+        TapQueueLook.bump(newWord: model.tapSyllable <= 1)
     }
 
     private func header(count: Int) -> some View {
@@ -1952,6 +1965,39 @@ enum TapQueueLook {
         insertion: AnyTransition.move(edge: .trailing).combined(with: .opacity),
         removal: AnyTransition.opacity)
 
+    /// The pads' bumps: firm for a word, lighter and sharper for each syllable after it.
+    static let wordBump = UIImpactFeedbackGenerator(style: .heavy)
+    static let syllableBump = UIImpactFeedbackGenerator(style: .rigid)
+
+    static func readyBumps() {
+        wordBump.prepare()
+        syllableBump.prepare()
+    }
+
+    static func bump(newWord: Bool) {
+        if newWord {
+            wordBump.impactOccurred(intensity: 0.9)
+        } else {
+            syllableBump.impactOccurred(intensity: 0.75)
+        }
+        readyBumps()
+    }
+
+    /// The big word, with only the syllable being sung in yellow: the ones tapped before it in
+    /// white, the ones to come faint. One syllable (or checking): the whole word in `color`.
+    static func bigWord(_ word: LyricWord, syllable: Int?, color: Color) -> Text {
+        let pieces: [String] = LyricSyllables.pieces(word)
+        guard let syllable, pieces.count > 1 else { return Text(word.text).foregroundStyle(color) }
+        let on: Int = min(max(syllable, 1), pieces.count) - 1
+        var line = Text("")
+        for k in pieces.indices {
+            let tint: Color = k == on ? Tint.accent : (k < on ? Color.white.opacity(0.7) : Color.white.opacity(0.3))
+            let piece: Text = Text(pieces[k]).foregroundStyle(tint)
+            line = Text("\(line)\(piece)")
+        }
+        return line
+    }
+
     static func timedText(_ count: Int) -> String {
         if count == 0 { return "Tap as each word starts" }
         return count == 1 ? "1 word timed" : "\(count) words timed"
@@ -2021,9 +2067,11 @@ extension LyricTapScreen {
             // The word being recorded, big in yellow (the first word waits faint before any tap).
             ZStack {
                 if let big {
-                    Text(words[big].text)
+                    // A word of more than one syllable lights up one syllable at a time.
+                    let syllable: Int? = current != nil && !checking ? model.tapSyllable : nil
+                    let color: Color = current == nil ? Color.white.opacity(0.35) : Tint.accent
+                    TapQueueLook.bigWord(words[big], syllable: syllable, color: color)
                         .font(.system(size: 56, weight: .heavy))
-                        .foregroundStyle(current == nil ? Color.white.opacity(0.35) : Tint.accent)
                         .id("w\(big)")
                         .transition(TapQueueLook.nowComes)
                 }
