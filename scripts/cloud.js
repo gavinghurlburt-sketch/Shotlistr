@@ -84,7 +84,7 @@ async function clearTrack(projectId) {
 /* ---- pushing ---- */
 function kickSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => { processQueue(); }, 1500); }
 async function processQueue() {
-  if (syncing && Date.now() - syncStartedAt > 90000) syncing = false; // a stuck request must never block saving forever
+  if (syncing && Date.now() - syncStartedAt > 330000) syncing = false; // a stuck request must never block saving forever
   if (!sb || !cloudUser || syncing) return;
   if (navigator.onLine === false) { cloudMsg = "Offline. Changes will sync later."; paintCloud(); return; }
   syncing = true; syncStartedAt = Date.now(); cloudMsg = "Syncing…"; paintCloud();
@@ -93,7 +93,7 @@ async function processQueue() {
     for (let guard = 0; guard < 500; guard++) {
       const q = qLoad(); if (!q.length) break;
       const op = q[0];
-      try { await withTimeout(runOp(op), op.t === "t" ? 180000 : 30000); }
+      try { await withTimeout(runOp(op), op.t === "t" ? 300000 : 30000); }   // a track may need turning into an MP3 first
       catch (e) { failed = e; break; }
       const done = JSON.stringify(op);
       qSave(qLoad().filter(o => JSON.stringify(o) !== done));
@@ -119,12 +119,19 @@ async function runOp(op) {
   } else if (op.t === "t") {
     const t = await _localLoadTrack(op.k);
     if (!t || !t.blob || !t.blob.size) return;   // an empty file makes storage answer "No content provided"
-    if (t.blob.size > MAX_TRACK_BYTES) { console.warn("track too large to sync", t.blob.size); try { showNotice("A track is over 50 MB, so it can't sync to your account and is only saved on this phone. Re-upload it as an MP3."); } catch (e) {} return; }
-    const bytes = await t.blob.arrayBuffer();   // raw bytes: a file-backed Blob can reach storage empty on iOS
+    let blob = t.blob, name = t.name || "", mime = t.blob.type || "";
+    if (blob.size > MAX_TRACK_BYTES) {
+      // Too big for the account (a song shared in keeps its original WAV size on the phone). The account gets an
+      // MP3 copy; the phone keeps the original, so nothing already timed to it moves.
+      const mp3 = await toMp3(new File([blob], name || "track.wav", { type: mime }));
+      if (mp3.size > MAX_TRACK_BYTES || !/\.mp3$/i.test(mp3.name)) { console.warn("track too large to sync", blob.size); try { showNotice("A song is over 50 MB even as an MP3, so it's only saved on this phone. A shorter or lower-quality export will sync."); } catch (e) {} return; }
+      blob = mp3; name = mp3.name; mime = "audio/mpeg";
+    }
+    const bytes = await blob.arrayBuffer();   // raw bytes: a file-backed Blob can reach storage empty on iOS
     if (!bytes.byteLength) return;
-    const up = await sb.storage.from("tracks").upload(trackPath(uidStr, op.k), bytes, { upsert: true, contentType: t.blob.type || "audio/mpeg" });
+    const up = await sb.storage.from("tracks").upload(trackPath(uidStr, op.k), bytes, { upsert: true, contentType: mime || "audio/mpeg" });
     if (up.error) throw up.error;
-    const { error } = await sb.from("producrr_tracks").upsert({ key: op.k, name: t.name || "", size: t.blob.size, mime: t.blob.type || "", updated_at: new Date().toISOString() }, { onConflict: "user_id,key" });
+    const { error } = await sb.from("producrr_tracks").upsert({ key: op.k, name, size: blob.size, mime, updated_at: new Date().toISOString() }, { onConflict: "user_id,key" });
     if (error) throw error;
   } else if (op.t === "td") {
     await removeCloudTrack(op.k);
