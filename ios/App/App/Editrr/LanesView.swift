@@ -80,8 +80,6 @@ struct LanesView: View {
     @State private var dragStartTime: Double = 0
     @State private var zoomStart: Double?
     @State private var rulerHeld = false
-    /// The track whose color picker is open (a hold on its header opens it).
-    @State private var coloring: Int?
     /// A swipe on the B-roll row is under way (it scrubs, like the lanes).
     @State private var brollScrubbing = false
     /// The B-roll slice open in its full-screen editor (a tap on it in the B-roll row).
@@ -261,20 +259,11 @@ struct LanesView: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { model.cut(to: layer.id) }
                     .onTapGesture { model.preview(layer.id) }
-                    .onLongPressGesture { coloring = layer.id }
-                    .popover(isPresented: Binding(get: { coloring == layer.id },
-                                                  set: { if !$0 { coloring = nil } })) {
-                        TrackColorPicker(selected: LayerTint.pick(layer)) { pick in
-                            model.setTrackColor(layer.id, to: pick)
-                            coloring = nil
-                        }
-                        .presentationCompactAdaptation(.popover)
-                    }
                     .frame(width: LaneMetrics.labelWidth, height: LaneMetrics.laneHeight(tall: tallTracks))
                     .background(LaneMetrics.row.padding(.vertical, 2))
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("Video \(layer.id + 1)")
-                    .accessibilityHint("Tap to preview, double tap to cut to it, hold to change its color")
+                    .accessibilityHint("Tap to preview, double tap to cut to it")
             }
             // Text lanes under the videos.
             ForEach(0..<model.textLaneCount, id: \.self) { lane in

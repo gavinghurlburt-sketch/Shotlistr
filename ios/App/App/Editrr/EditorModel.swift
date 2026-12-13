@@ -2231,6 +2231,10 @@ final class EditorModel {
         selected = nil
         lyricSelected = nil
         notice = nil
+        if previewing != nil {
+            previewing = nil
+            refreshCuts()
+        }
     }
 
     func pickOnEdit(_ index: Int?) {
@@ -3696,11 +3700,22 @@ final class EditorModel {
 
     // MARK: Moving and trimming one clip
 
-    /// A tap on a clip picks it; a tap on empty space lets go.
+    /// A tap on a clip picks it and previews that video on its own (outlined in its color);
+    /// a tap on empty space lets go and goes back to showing the edit.
     func select(_ index: Int?) {
         selected = index
         if index != nil { lyricsPicked = false }
         notice = nil
+        var next: Int? = nil
+        if let index, layers.indices.contains(index) { next = index }
+        if previewing != next {
+            previewing = next
+            refreshCuts()
+        }
+        if let next {
+            let at = isPlaying ? min(max(0, player.currentTime().seconds), duration) : time
+            if !hasFootage(next, at: at) { notice = "Video \(next + 1) has nothing at this spot." }
+        }
     }
 
     func toggleLock() {

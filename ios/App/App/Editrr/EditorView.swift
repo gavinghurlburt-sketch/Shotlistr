@@ -642,7 +642,6 @@ struct EditingView: View {
     /// The lyrics' look on its own (from the lyrics track's Look tool).
     @State private var lookOpen = false
     /// The track whose color picker is open, from the clip tools.
-    @State private var coloring: Int?
     /// The video waiting on "Delete video N?" (it can't be undone).
     @State private var deletingVideo: Int?
     /// The take about to become B-roll (asks first: it can't be undone).
@@ -732,10 +731,11 @@ struct EditingView: View {
                     .aspectRatio(ratio, contentMode: .fit)
                     .overlay { SafeZoneOverlay(zone: model.wide ? .off : safeZone) }
                     .clipShape(Corner.card)
-                    // The picked clip is the one on screen: the video gets the same outline.
+                    // A clip being previewed: the video gets an outline in that clip's color (only then).
                     .overlay {
-                        if let index = model.selected, model.showing == index {
-                            Corner.card.strokeBorder(Tint.accent, lineWidth: 2).allowsHitTesting(false)
+                        if let index = model.previewing, model.layers.indices.contains(index) {
+                            Corner.card.strokeBorder(LayerTint.color(model.layers[index]), lineWidth: 3)
+                                .allowsHitTesting(false)
                         }
                     }
                     // The picked overlay: a yellow outline where it sits.
@@ -1506,12 +1506,14 @@ struct EditingView: View {
                 }
                 .accessibilityHint("Shows this video from the playhead on")
                 fxTool
-                ToolItem(icon: "eye", text: "Preview", on: model.previewing == index) { model.preview(index) }
                 ToolItem(icon: "plus.square.on.square", text: "Duplicate", enabled: !full) { model.duplicate(index) }
-                ToolItem(icon: "backward.frame", text: "1 frame", enabled: !model.locked,
-                         spoken: "1 frame earlier") { model.nudge(frames: -1) }
-                ToolItem(icon: "forward.frame", text: "1 frame", enabled: !model.locked,
-                         spoken: "1 frame later") { model.nudge(frames: 1) }
+                // Locked clips can't move, so the nudges hide altogether.
+                if !model.locked {
+                    ToolItem(icon: "backward.frame", text: "1 frame",
+                             spoken: "1 frame earlier") { model.nudge(frames: -1) }
+                    ToolItem(icon: "forward.frame", text: "1 frame",
+                             spoken: "1 frame later") { model.nudge(frames: 1) }
+                }
                 // A take shot to the song played faster or slower: play it slowed down or sped up.
                 Menu {
                     Section("Shot to a faster or slower song? Pick how it plays.") {
@@ -1543,15 +1545,6 @@ struct EditingView: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Speed: \(EditorModel.speedName(layer.speed))")
-                ToolItem(icon: "paintpalette", text: "Color", tint: tint) { coloring = index }
-                    .popover(isPresented: Binding(get: { coloring == index },
-                                                  set: { if !$0 { coloring = nil } })) {
-                        TrackColorPicker(selected: LayerTint.pick(layer)) { pick in
-                            model.setTrackColor(index, to: pick)
-                            coloring = nil
-                        }
-                        .presentationCompactAdaptation(.popover)
-                    }
                 lockTool
                 // The take becomes B-roll: it leaves the lanes for the B-roll row at the bottom.
                 ToolItem(icon: "film.stack", text: "B-roll",

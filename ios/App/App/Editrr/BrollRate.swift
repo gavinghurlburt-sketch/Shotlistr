@@ -300,23 +300,23 @@ struct RateClipsView: View {
     }
 }
 
-/// Tap a B-roll slice on the timeline: full screen, with its clip's frames in a strip under a
-/// fixed window as long as the slice. Drag the strip to pick which part of the footage shows.
+/// Tap a B-roll slice on the timeline: full screen, with its whole clip's frames in a small strip
+/// and a window as long as the slice. Drag along the strip to pick which part of the footage shows.
 struct BrollSliceEditor: View {
     let model: EditorModel
     let pieceID: UUID
     @Environment(\.dismiss) private var dismiss
     /// Seconds into the clip where the slice starts.
     @State private var trim: Double = 0
-    @State private var dragFrom: Double?
+    @State private var dragging = false
     @State private var frames: [UIImage] = []
     @State private var player = AVQueuePlayer()
     @State private var looper: AVPlayerLooper?
     private let tick = UISelectionFeedbackGenerator()
 
-    private let stripHeight: CGFloat = 96
-    /// A frame tile's width in the strip (a 9:16 frame at the strip's height).
-    private let tileWidth: CGFloat = 54
+    private let stripHeight: CGFloat = 56
+    /// How many frames the strip shows across the whole clip.
+    private let frameCount = 12
 
     var body: some View {
         let piece = model.overlay(pieceID)
@@ -354,7 +354,7 @@ struct BrollSliceEditor: View {
                 Text("\(LaneMetrics.short(trim)) to \(LaneMetrics.short(trim + piece.length)) of \(LaneMetrics.short(footage.length))")
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.8))
-                Text("Drag the strip to pick which part of the clip shows.")
+                Text("Drag along the strip to pick which part of the clip shows.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.6))
             } else {
@@ -379,33 +379,19 @@ struct BrollSliceEditor: View {
         }
     }
 
-    /// Points per second in the strip: the slice's window is about 160 wide, and the whole strip
-    /// stays a sensible length for a long clip.
-    private func scale(length: Double, clip: Double) -> CGFloat {
-        let fit = 160 / max(length, 0.1)
-        let longest = 4000 / max(clip, 0.1)
-        return CGFloat(min(fit, longest))
-    }
-
-    private func frameCount(length: Double, clip: Double) -> Int {
-        let wide = CGFloat(clip) * scale(length: length, clip: clip)
-        return min(60, max(4, Int((wide / tileWidth).rounded(.up))))
-    }
-
-    /// The clip's frames sliding under a fixed window in the middle; outside it is dimmed.
+    /// The whole clip fits across the screen, so one swipe runs through all of it. The window
+    /// (as long as the slice) follows the finger: touch anywhere to jump there, drag to scrub.
     private func strip(length: Double, clip: Double) -> some View {
-        let pps = scale(length: length, clip: clip)
-        let windowWidth = max(24, CGFloat(length) * pps)
-        let stripWidth = CGFloat(clip) * pps
-        let count = frameCount(length: length, clip: clip)
-        let tile = stripWidth / CGFloat(count)
         let latest = max(0, clip - length - 0.05)
         return GeometryReader { geo in
-            let middle = geo.size.width / 2
-            let windowLeft = middle - windowWidth / 2
+            let width = max(1, geo.size.width)
+            let pps = width / CGFloat(max(clip, 0.1))
+            let windowWidth = min(width, max(20, CGFloat(length) * pps))
+            let windowLeft = CGFloat(trim) * pps
+            let tile = width / CGFloat(frameCount)
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
-                    ForEach(0..<count, id: \.self) { index in
+                    ForEach(0..<frameCount, id: \.self) { index in
                         Group {
                             if index < frames.count {
                                 Image(uiImage: frames[index])
@@ -419,37 +405,37 @@ struct BrollSliceEditor: View {
                         .clipped()
                     }
                 }
-                .frame(width: stripWidth, height: stripHeight, alignment: .leading)
-                .offset(x: windowLeft - CGFloat(trim) * pps)
+                .frame(width: width, height: stripHeight, alignment: .leading)
 
                 Color.black.opacity(0.6)
                     .frame(width: max(0, windowLeft), height: stripHeight)
                 Color.black.opacity(0.6)
-                    .frame(width: max(0, windowLeft), height: stripHeight)
+                    .frame(width: max(0, width - windowLeft - windowWidth), height: stripHeight)
                     .offset(x: windowLeft + windowWidth)
                 Rectangle()
                     .stroke(Tint.accent, lineWidth: 3)
                     .frame(width: windowWidth, height: stripHeight)
                     .offset(x: windowLeft)
             }
-            .frame(width: geo.size.width, height: stripHeight, alignment: .topLeading)
+            .frame(width: width, height: stripHeight, alignment: .topLeading)
             .clipped()
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { drag in
-                    if dragFrom == nil {
-                        dragFrom = trim
+                    if !dragging {
+                        dragging = true
                         stopLoop()
                     }
-                    let start = dragFrom ?? trim
-                    var next = start - Double(drag.translation.width / pps)
+                    // The finger sits in the middle of the window.
+                    var next = Double(drag.location.x / pps) - length / 2
                     next = min(max(0, next), latest)
-                    if Int(next * 4) != Int(trim * 4) { tick.selectionChanged() }
+                    let step = max(clip, 0.1) / Double(frameCount)
+                    if Int(next / step) != Int(trim / step) { tick.selectionChanged() }
                     trim = next
                     show(next)
                 }
                 .onEnded { _ in
-                    dragFrom = nil
+                    dragging = false
                     play()
                 })
         }
@@ -489,18 +475,20 @@ struct BrollSliceEditor: View {
         if player.currentItem == nil {
             player.insert(AVPlayerItem(asset: footage.asset), after: nil)
         }
-        let tolerance = CMTime(seconds: 0.05, preferredTimescale: 600)
+        // Only the newest spot matters while the finger moves: drop seeks that haven't landed yet.
+        player.currentItem?.cancelPendingSeeks()
+        let tolerance = CMTime(seconds: 0.1, preferredTimescale: 600)
         player.seek(to: CMTime(seconds: footage.trackStart + seconds, preferredTimescale: 600),
                     toleranceBefore: tolerance, toleranceAfter: tolerance)
     }
 
     /// The strip's frames, one after another so they fill in as they come.
     private func loadFrames() async {
-        guard let footage = model.brollFootage(pieceID), let piece = model.overlay(pieceID) else { return }
-        let count = frameCount(length: piece.length, clip: footage.length)
+        guard let footage = model.brollFootage(pieceID) else { return }
+        let count = frameCount
         let generator = AVAssetImageGenerator(asset: footage.asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 160, height: 160)
+        generator.maximumSize = CGSize(width: 120, height: 120)
         let slack = CMTime(seconds: 0.25, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = slack
         generator.requestedTimeToleranceAfter = slack
