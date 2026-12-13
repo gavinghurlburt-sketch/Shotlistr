@@ -440,8 +440,14 @@ enum TimelineBuilder {
                      songTrack: songTrack)
     }
 
-    /// One instruction per stretch, each asking for just the layer that shows, so the phone only
-    /// decodes one video at a time no matter how many layers there are.
+    /// How far ahead a video starts being read before it shows. A video the phone stopped reading
+    /// can hand over stale frames for a moment when it's needed again (fast cuts came out with
+    /// doubled frames, skips and pauses, in playback and in exports), so each one is kept reading
+    /// from a little before its turn until its turn is over.
+    static let warmUp: Double = 1.5
+
+    /// One instruction per stretch, each asking for the layer that shows plus any that show within
+    /// the next moment (`warmUp`), so a long stretch of one video still decodes just that one.
     static func videoComposition(segments: [Segment], built: Built, cuts: [Cut], layers: [Layer],
                                  duration: Double, length: Double? = nil, lyrics: LyricsOverlay? = nil,
                                  overlays: [SavedOverlay] = [], media: [UUID: OverlayMedia] = [:],
@@ -456,6 +462,8 @@ enum TimelineBuilder {
         for segment in segments {
             marks.insert(segment.start)
             marks.insert(segment.end)
+            // Where a video starts being read ahead of its turn.
+            if segment.layer != nil, segment.start - warmUp > 0 { marks.insert(segment.start - warmUp) }
         }
         for window in windows {
             marks.insert(max(0, window.start))
@@ -486,6 +494,17 @@ enum TimelineBuilder {
 
         func showing(_ time: Double) -> Int? {
             segments.first(where: { time >= $0.start && time < $0.end })?.layer
+        }
+        // The videos that show from `from` to a moment after `to`: read through the whole stretch.
+        func reading(_ from: Double, _ to: Double) -> [CMPersistentTrackID] {
+            var found: [CMPersistentTrackID] = []
+            for segment in segments {
+                guard let layer = segment.layer, segment.end > from + 0.0005,
+                      segment.start < to + warmUp - 0.0005,
+                      let track = built.tracks[layer]?.trackID else { continue }
+                if !found.contains(track) { found.append(track) }
+            }
+            return found
         }
         func covers(_ index: Int, _ from: Double, _ to: Double) -> Bool {
             guard layers.indices.contains(index), let range = layers[index].footage(in: duration) else { return false }
@@ -536,7 +555,8 @@ enum TimelineBuilder {
             instructions.append(LayerInstruction(timeRange: CMTimeRange(start: start, end: stop),
                                                  layers: stack, transition: transition, lyrics: lyrics,
                                                  overlays: overlaysAt(middle), board: board, filter: filter,
-                                                 filterAmount: filterAmount, adjust: adjust))
+                                                 filterAmount: filterAmount, adjust: adjust,
+                                                 reading: reading(from, to)))
             if stop == end { break }
         }
         // The instructions must cover the whole video with no gap.

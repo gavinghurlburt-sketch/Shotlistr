@@ -58,7 +58,8 @@ final class LayerInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
 
     init(timeRange: CMTimeRange, layers: [LayerInfo], transition: TransitionWindow? = nil,
          lyrics: LyricsOverlay? = nil, overlays: [OverlayRef] = [], board: OverlayBoard? = nil,
-         filter: ColorLook = .none, filterAmount: Double = 1, adjust: ColorAdjust = ColorAdjust()) {
+         filter: ColorLook = .none, filterAmount: Double = 1, adjust: ColorAdjust = ColorAdjust(),
+         reading: [CMPersistentTrackID] = []) {
         self.timeRange = timeRange
         self.filter = filter
         self.filterAmount = filterAmount
@@ -68,8 +69,14 @@ final class LayerInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.lyrics = lyrics
         self.overlays = board == nil ? [] : overlays
         self.board = board
-        self.requiredSourceTrackIDs = layers.map { NSNumber(value: $0.trackID) }
-            + self.overlays.compactMap { $0.trackID.map { NSNumber(value: $0) } }
+        // The layers drawn, the videos about to show (read ahead so their frames are ready and
+        // current when their turn comes), and the overlay videos.
+        var ids: [CMPersistentTrackID] = layers.map { $0.trackID }
+        for track in reading where !ids.contains(track) { ids.append(track) }
+        for overlay in self.overlays {
+            if let track = overlay.trackID, !ids.contains(track) { ids.append(track) }
+        }
+        self.requiredSourceTrackIDs = ids.map { NSNumber(value: $0) }
         super.init()
     }
 }
