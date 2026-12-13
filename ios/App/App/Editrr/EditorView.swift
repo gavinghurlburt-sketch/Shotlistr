@@ -671,6 +671,9 @@ struct EditingView: View {
     @State private var ratingClips = false
     /// Picking a clip for the + at the end of the video track: it goes after everything.
     @State private var endPicking = false
+    /// The + at the end of the video track asks: a photo or video, or a title card.
+    @State private var endChoosing = false
+    @State private var titleCardOpen = false
     @State private var endItems: [PhotosPickerItem] = []
     /// The + at the bottom of the timeline: music or a sound effect from Files, or a creatrr song
     /// or section.
@@ -854,7 +857,9 @@ struct EditingView: View {
                 EditTimeline(model: model) { addition in
                     model.pause()
                     switch addition {
-                    case .clip: endPicking = true
+                    case .clip:
+                        // A performance: a photo or video, or a title card. Editing a video: a video.
+                        if model.kind == .performance { endChoosing = true } else { endPicking = true }
                     case .musicFile:
                         soundIsEffect = false
                         soundFiles = true
@@ -864,7 +869,7 @@ struct EditingView: View {
                     case .creatrrSong: musicSongs = true
                     }
                 }
-                    .frame(height: EditMetrics.height(lyrics: model.hasLyrics, overlays: model.onTop.count,
+                    .frame(height: EditMetrics.height(lyrics: false, overlays: model.onTop.count,
                                                       texts: model.textLaneCount, sounds: model.soundLaneCount))
                     // The grey rows run edge to edge of the screen, as in Edits.
                     .padding(.horizontal, -12)
@@ -918,6 +923,17 @@ struct EditingView: View {
         }
         // The + at the end of the video track: a clip on the same track, after the performance
         // (only videos when editing a video).
+        .confirmationDialog("Add at the end", isPresented: $endChoosing, titleVisibility: .visible) {
+            Button("Photo or video") { endPicking = true }
+            Button("Title card") { titleCardOpen = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A title card is a gradient, a flat color, your photo or a frozen frame, with words if you want.")
+        }
+        .sheet(isPresented: $titleCardOpen) {
+            TitleCardSheet(model: model)
+                .presentationDetents([.large])
+        }
         .photosPicker(isPresented: $endPicking, selection: $endItems, maxSelectionCount: 1,
                       matching: model.kind == .video ? PHPickerFilter.videos : PHPickerFilter.any(of: [.images, .videos]),
                       preferredItemEncoding: .current, photoLibrary: .shared())
@@ -1113,7 +1129,10 @@ struct EditingView: View {
 
     /// Split at the playhead, and a clip before or after the picked piece.
     @ViewBuilder private var splitTools: some View {
-        ToolItem(icon: "scissors", text: "Split", spoken: "Split at the playhead") { model.splitHere() }
+        // Split only when editing a video (cutting a part out); a performance has no Split.
+        if model.kind == .video {
+            ToolItem(icon: "scissors", text: "Split", spoken: "Split at the playhead") { model.splitHere() }
+        }
         ToolItem(icon: "arrow.left.square", text: "Before", enabled: model.canAddClip,
                  spoken: "Add a clip before it") {
             model.pause()
@@ -1131,9 +1150,19 @@ struct EditingView: View {
     /// The edit page's tools with nothing picked.
     private var editTools: some View {
         ToolStrip {
-            // Split cuts the video track at the playhead.
-            ToolItem(icon: "scissors", text: "Split", spoken: "Split the video track at the playhead") {
-                model.splitHere()
+            // Split cuts the video track at the playhead (editing a video only).
+            if model.kind == .video {
+                ToolItem(icon: "scissors", text: "Split", spoken: "Split the video track at the playhead") {
+                    model.splitHere()
+                }
+            }
+            // The lyrics on or off (there's no lyrics row on the timeline).
+            if model.hasLyrics {
+                let shown = model.lyricStyle.show
+                ToolItem(icon: shown ? "quote.bubble.fill" : "quote.bubble", text: shown ? "Lyrics on" : "Lyrics off",
+                         on: shown, spoken: shown ? "Hide the lyrics" : "Show the lyrics") {
+                    model.toggleLyricsShown()
+                }
             }
             // Aa: opens the text at the playhead, or adds one there.
             ToolItem(icon: "textformat", text: "Title", on: model.hasTitleAtPlayhead,
@@ -1232,8 +1261,8 @@ struct EditingView: View {
         }
     }
 
-    /// A lyrics piece picked: split at the playhead, delete the piece, show or hide them, their look,
-    /// or the lyric editor (the words).
+    /// The lyrics picked (a tap on the words on the video): show or hide them, their look, or the
+    /// lyric editor (the words).
     private var lyricsTools: some View {
         HStack(spacing: 0) {
             Button { model.pickLyrics(false) } label: {
@@ -1246,12 +1275,6 @@ struct EditingView: View {
             .accessibilityLabel("Back to all tools")
             Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 30)
             ToolStrip {
-                ToolItem(icon: "scissors", text: "Split", enabled: model.canSplitLyrics,
-                         spoken: "Split the lyrics at the playhead") { model.splitLyrics() }
-                if model.lyricsPieces.count > 1 {
-                    ToolItem(icon: "trash", text: "Delete", tint: Tint.bad, on: true,
-                             spoken: "Delete this piece of the lyrics") { model.deleteLyricsPiece() }
-                }
                 ToolItem(icon: model.lyricStyle.show ? "eye" : "eye.slash",
                          text: model.lyricStyle.show ? "Hide" : "Show",
                          spoken: model.lyricStyle.show ? "Hide the lyrics" : "Show the lyrics") {
@@ -1295,7 +1318,9 @@ struct EditingView: View {
                         .frame(maxWidth: 190, alignment: .leading)
                         .padding(.horizontal, 8)
                 } else {
-                    ToolItem(icon: "scissors", text: "Split", spoken: "Split it at the playhead") { model.splitHere() }
+                    if model.kind == .video {
+                        ToolItem(icon: "scissors", text: "Split", spoken: "Split it at the playhead") { model.splitHere() }
+                    }
                     ToolItem(icon: "circle.dashed", text: "Mask",
                              on: model.overlay(id).map { $0.mask.shape != .off } ?? false) {
                         model.beginMaskEdit()

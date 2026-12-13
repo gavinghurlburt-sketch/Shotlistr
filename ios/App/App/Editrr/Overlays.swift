@@ -493,8 +493,13 @@ enum OverlayLoader {
             let overlay = SavedOverlay(source: source, isVideo: true, start: 0, length: media.videoLength)
             return (overlay, media)
         }
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let media = photo(data) else { return nil }
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+        return still(data, project: project)
+    }
+
+    /// A picture (a picked photo, or a title card made in its sheet), opened and kept as a file.
+    static func still(_ data: Data, project: UUID?) -> (SavedOverlay, OverlayMedia)? {
+        guard let media = photo(data) else { return nil }
         // Kept as a file: in the project's folder, or the cache until the project is saved.
         let name = UUID().uuidString + ".png"
         let kept = media.kept ?? data

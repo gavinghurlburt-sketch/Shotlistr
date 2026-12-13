@@ -152,20 +152,8 @@ struct EditTimeline: View {
                     .background(LaneMetrics.row)
                 }
 
-                if model.hasLyrics {
-                    Color.clear.frame(height: EditMetrics.gap)
-                    HStack(spacing: 0) {
-                        side(icon: "quote.opening", name: "Lyrics", hidden: !model.lyricStyle.show) {
-                            model.toggleLyricsShown()
-                        }
-                        lyricsTrack
-                            .frame(width: laneWidth, height: EditMetrics.lyricsHeight)
-                            .clipped()
-                            .overlay { touches(width: laneWidth, row: .lyrics) }
-                    }
-                    .frame(height: EditMetrics.lyricsHeight)
-                    .background(LaneMetrics.row)
-                }
+                // No lyrics row: the Lyrics button on the tools shows or hides them, and a tap on
+                // the words on the video picks them (their look, the lyric editor).
 
                 Spacer(minLength: 0)
             }
@@ -225,7 +213,7 @@ struct EditTimeline: View {
             }
             .buttonStyle(.plain)
             .offset(x: x)
-            .accessibilityLabel(model.kind == .video ? "Add a video at the end" : "Add a photo or video at the end")
+            .accessibilityLabel(model.kind == .video ? "Add a video at the end" : "Add a photo, video or title card at the end")
         }
     }
 
