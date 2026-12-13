@@ -2664,48 +2664,6 @@ final class EditorModel {
         placeTail(opened.1, media: opened.0, at: overlays.firstIndex(where: { !$0.isCutaway }) ?? overlays.count)
     }
 
-    /// The + at the end of the video track, Title card: the card (made in its sheet as a picture)
-    /// goes on the same track after everything, for as long as was picked.
-    func addTitleCard(_ png: Data, length: Double) {
-        guard kind == .performance, busy == nil else { return }
-        pause()
-        guard placedCutaways < Self.maxCutaways else {
-            notice = "\(Self.maxCutaways) clips is the most."
-            return
-        }
-        guard let made = OverlayLoader.still(png, project: currentProject?.id) else {
-            problem = "The title card couldn't be made. Try again."
-            return
-        }
-        problem = nil
-        var clip = made.0
-        clip.onTrack = true
-        clip.scale = 1
-        clip.x = 0.5
-        clip.y = 0.5
-        placeTail(clip, media: made.1, at: overlays.firstIndex(where: { !$0.isCutaway }) ?? overlays.count,
-                  length: length)
-        notice = "Added the title card after the performance."
-    }
-
-    /// The picture at the playhead, from the take showing there: a title card's freeze frame.
-    /// Nil past the performance, or when it can't be read.
-    func frameAtPlayhead() async -> UIImage? {
-        let at = time
-        guard let index = showing, layers.indices.contains(index), hasFootage(index, at: at) else { return nil }
-        let layer = layers[index]
-        let seconds = layer.trackStart + max(0, (at - layer.offset) / max(layer.speed, 0.01))
-        let generator = AVAssetImageGenerator(asset: layer.asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1920, height: 1920)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        guard let made = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else {
-            return nil
-        }
-        return UIImage(cgImage: made.image)
-    }
-
     /// Where a clip goes to be the first one after the performance.
     private var firstTailSpot: Int {
         overlays.firstIndex(where: \.isTail) ?? overlays.firstIndex(where: { !$0.isCutaway }) ?? overlays.count

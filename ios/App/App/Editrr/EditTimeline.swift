@@ -201,7 +201,8 @@ struct EditTimeline: View {
     /// A white + square just after the end of the video track (held inside the track when the end
     /// is off screen), like Edits: it adds a photo or video on the same track, after everything.
     @ViewBuilder private func addButton(laneWidth: CGFloat) -> some View {
-        if let onAdd, model.canAddToEnd {
+        // Only in older "Edit a video" projects: a performance gets its clips on its own page.
+        if let onAdd, model.kind == .video, model.canAddToEnd {
             let end = model.loopEnd
             let side: CGFloat = 30
             let endX = laneWidth / 2 + CGFloat((end - model.time) * model.pixelsPerSecond)
@@ -213,7 +214,7 @@ struct EditTimeline: View {
             }
             .buttonStyle(.plain)
             .offset(x: x)
-            .accessibilityLabel(model.kind == .video ? "Add a video at the end" : "Add a photo, video or title card at the end")
+            .accessibilityLabel(model.kind == .video ? "Add a video at the end" : "Add a photo or video at the end")
         }
     }
 

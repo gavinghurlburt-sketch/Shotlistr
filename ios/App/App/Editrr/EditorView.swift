@@ -422,14 +422,13 @@ struct NewVideoSheet: View {
         }
     }
 
-    /// The first choice: a plain video edit, or a performance synced to a song.
+    /// The first choice: a performance from takes you pick or record, or Shoot.
     private var kindChoice: some View {
         VStack(spacing: 0) {
-            kindCard(.video, icon: "film", title: "Edit a video",
-                     detail: "Put videos together, then add text, lyrics and effects.")
-            divider.padding(.leading, 48)
+            // Every edit starts from takes (picked or recorded), cut on the performance page. No
+            // empty edits, and no plain "Edit a video" any more (older ones still open).
             kindCard(.performance, icon: PerformanceGlyph.name, title: "Edit a performance",
-                     detail: "Sync takes to the song and cut between them.")
+                     detail: "Pick or record your takes (one is enough), sync them to the song and cut between them.")
             if let shoot {
                 divider.padding(.leading, 48)
                 choiceCard(icon: "record.circle", tint: Tint.bad, title: "Shoot",
@@ -671,9 +670,6 @@ struct EditingView: View {
     @State private var ratingClips = false
     /// Picking a clip for the + at the end of the video track: it goes after everything.
     @State private var endPicking = false
-    /// The + at the end of the video track asks: a photo or video, or a title card.
-    @State private var endChoosing = false
-    @State private var titleCardOpen = false
     @State private var endItems: [PhotosPickerItem] = []
     /// The + at the bottom of the timeline: music or a sound effect from Files, or a creatrr song
     /// or section.
@@ -857,9 +853,7 @@ struct EditingView: View {
                 EditTimeline(model: model) { addition in
                     model.pause()
                     switch addition {
-                    case .clip:
-                        // A performance: a photo or video, or a title card. Editing a video: a video.
-                        if model.kind == .performance { endChoosing = true } else { endPicking = true }
+                    case .clip: endPicking = true
                     case .musicFile:
                         soundIsEffect = false
                         soundFiles = true
@@ -923,17 +917,6 @@ struct EditingView: View {
         }
         // The + at the end of the video track: a clip on the same track, after the performance
         // (only videos when editing a video).
-        .confirmationDialog("Add at the end", isPresented: $endChoosing, titleVisibility: .visible) {
-            Button("Photo or video") { endPicking = true }
-            Button("Title card") { titleCardOpen = true }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("A title card is a gradient, a flat color, your photo or a frozen frame, with words if you want.")
-        }
-        .sheet(isPresented: $titleCardOpen) {
-            TitleCardSheet(model: model)
-                .presentationDetents([.large])
-        }
         .photosPicker(isPresented: $endPicking, selection: $endItems, maxSelectionCount: 1,
                       matching: model.kind == .video ? PHPickerFilter.videos : PHPickerFilter.any(of: [.images, .videos]),
                       preferredItemEncoding: .current, photoLibrary: .shared())
@@ -1127,23 +1110,24 @@ struct EditingView: View {
         }
     }
 
-    /// Split at the playhead, and a clip before or after the picked piece.
+    /// Split at the playhead, and a clip before or after the picked piece. Only in older "Edit a
+    /// video" projects: a performance is cut on its own page, and the edit page is for text,
+    /// overlays, effects and sound.
     @ViewBuilder private var splitTools: some View {
-        // Split only when editing a video (cutting a part out); a performance has no Split.
         if model.kind == .video {
             ToolItem(icon: "scissors", text: "Split", spoken: "Split at the playhead") { model.splitHere() }
-        }
-        ToolItem(icon: "arrow.left.square", text: "Before", enabled: model.canAddClip,
-                 spoken: "Add a clip before it") {
-            model.pause()
-            clipSide = .before
-            clipPicking = true
-        }
-        ToolItem(icon: "arrow.right.square", text: "After", enabled: model.canAddClip,
-                 spoken: "Add a clip after it") {
-            model.pause()
-            clipSide = .after
-            clipPicking = true
+            ToolItem(icon: "arrow.left.square", text: "Before", enabled: model.canAddClip,
+                     spoken: "Add a clip before it") {
+                model.pause()
+                clipSide = .before
+                clipPicking = true
+            }
+            ToolItem(icon: "arrow.right.square", text: "After", enabled: model.canAddClip,
+                     spoken: "Add a clip after it") {
+                model.pause()
+                clipSide = .after
+                clipPicking = true
+            }
         }
     }
 
