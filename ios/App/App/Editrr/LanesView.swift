@@ -20,18 +20,38 @@ enum LaneMetrics {
     static func laneHeight(tall: Bool) -> CGFloat { tall ? (labelWidth - 6) * 16 / 9 + 8 : 40 }
     /// The strip at the top of the song lane where the cut markers sit, above the song.
     static let markerStrip: CGFloat = 12
+    /// The plain B-roll row at the bottom: just where B-roll plays, no pictures or sound.
+    static let brollHeight: CGFloat = 26
     /// The timeline's background; each lane is a lighter row on it.
     static let backdrop = Tint.surface
     static let row = Tint.surface2
 
     /// Shows up to 5 short lanes (or 2 tall ones) at once; more scroll up and down, with the top
     /// of the next one peeking out so you can tell there's more.
-    static func height(layers: Int, tall: Bool = LaneMetrics.tall) -> CGFloat {
+    static func height(layers: Int, tall: Bool = LaneMetrics.tall, broll: Bool = false) -> CGFloat {
         let lane = laneHeight(tall: tall)
         let count = max(layers, 1)
         let shown = lane * CGFloat(min(count, tall ? 2 : 5))
         let peek = min(36, lane * CGFloat(count) - shown)
-        return rulerHeight + songHeight + shown + peek + 4 + chrome
+        return rulerHeight + songHeight + shown + peek + 4 + chrome + (broll ? brollHeight : 0)
+    }
+
+    /// The parts of start..<end that no B-roll covers: a take isn't the one showing under B-roll.
+    static func uncovered(_ start: Double, _ end: Double, by spans: [(Double, Double)]) -> [(Double, Double)] {
+        var parts: [(Double, Double)] = [(start, end)]
+        for span in spans {
+            var next: [(Double, Double)] = []
+            for part in parts {
+                if span.1 <= part.0 || span.0 >= part.1 {
+                    next.append(part)
+                    continue
+                }
+                if span.0 > part.0 { next.append((part.0, span.0)) }
+                if span.1 < part.1 { next.append((span.1, part.1)) }
+            }
+            parts = next
+        }
+        return parts
     }
 
     /// "0", "1s", "2.5s", then "1:05" past a minute, for the ruler.
@@ -62,6 +82,10 @@ struct LanesView: View {
     @State private var rulerHeld = false
     /// The track whose color picker is open (a hold on its header opens it).
     @State private var coloring: Int?
+    /// A swipe on the B-roll row is under way (it scrubs, like the lanes).
+    @State private var brollScrubbing = false
+    /// The B-roll slice open in its full-screen editor (a tap on it in the B-roll row).
+    @State private var slice: UUID?
     /// Tall tracks show each video's picture full size; read here so the lanes redraw on a switch.
     @AppStorage(LaneMetrics.tallKey) private var tallTracks = false
 
@@ -107,6 +131,11 @@ struct LanesView: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
+
+                // B-roll at the bottom: plain blocks where it plays, nothing else.
+                if !model.brollPieces.isEmpty {
+                    brollRow(width: laneWidth)
+                }
             }
             .overlay(alignment: .topLeading) {
                 // The playhead: where a tap on a number cuts.
@@ -124,6 +153,70 @@ struct LanesView: View {
         .clipShape(Corner.card)
         // Tall tracks show each take's frames: made once per video, in the background.
         .task(id: tallTracks ? model.layers.count : -1) { if tallTracks { model.makeFilmstrips() } }
+        .fullScreenCover(isPresented: Binding(get: { slice != nil }, set: { if !$0 { slice = nil } })) {
+            if let id = slice {
+                BrollSliceEditor(model: model, pieceID: id)
+            }
+        }
+    }
+
+    // MARK: B-roll
+
+    /// The B-roll row: a plain block wherever B-roll plays. No pictures, no sound. Swipe it to
+    /// move through time, like the lanes; tap a block to pick which part of its clip shows.
+    private func brollRow(width laneWidth: CGFloat) -> some View {
+        let time = model.time
+        let pps = model.pixelsPerSecond
+        let spans: [(Double, Double)] = model.brollPieces.map { piece in (piece.start, piece.start + piece.length) }
+        let playing = spans.contains { span in time >= span.0 && time < span.1 }
+        return HStack(spacing: 0) {
+            Image(systemName: "film.stack")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(playing ? Tint.accent : Color.white.opacity(0.7))
+                .frame(width: LaneMetrics.labelWidth, height: LaneMetrics.brollHeight)
+                .background(LaneMetrics.row.padding(.vertical, 2))
+                .accessibilityLabel("B-roll")
+            Canvas { context, size in
+                context.fill(Path(CGRect(x: 0, y: 2, width: size.width, height: size.height - 4)),
+                             with: .color(LaneMetrics.row))
+                let middle = size.width / 2
+                for span in spans {
+                    let left = middle + CGFloat((span.0 - time) * pps)
+                    let right = middle + CGFloat((span.1 - time) * pps)
+                    guard right > 0, left < size.width else { continue }
+                    let block = CGRect(x: left, y: 6, width: max(right - left, 2), height: size.height - 12)
+                    context.fill(Path(block), with: .color(Color.white.opacity(0.6)))
+                }
+            }
+            .frame(width: laneWidth, height: LaneMetrics.brollHeight)
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { point in
+                let at = time + Double(point.x - laneWidth / 2) / pps
+                guard let piece = model.brollPieces.last(where: { at >= $0.start && at < $0.start + $0.length }) else { return }
+                guard piece.isVideo else {
+                    model.notice = "That B-roll is a photo, so it shows whole."
+                    return
+                }
+                model.pause()
+                slice = piece.id
+            }
+            .gesture(DragGesture(minimumDistance: 4)
+                .onChanged { drag in
+                    if !brollScrubbing {
+                        brollScrubbing = true
+                        dragStartTime = model.time
+                        model.beginScrub()
+                    }
+                    model.scrub(to: dragStartTime - Double(drag.translation.width) / model.pixelsPerSecond)
+                }
+                .onEnded { _ in
+                    brollScrubbing = false
+                    model.endScrub()
+                })
+            .accessibilityHidden(true)
+        }
+        .frame(height: LaneMetrics.brollHeight)
     }
 
     // MARK: Buttons on the left
@@ -155,7 +248,10 @@ struct LanesView: View {
 
     /// One header per video, scrolling with the video lanes.
     private var labels: some View {
-        let showing = model.showing
+        // Under B-roll no take is the one showing.
+        let time = model.time
+        let brollNow = model.brollPieces.contains { time >= $0.start && time < $0.start + $0.length }
+        let showing = brollNow ? -1 : model.showing
         return VStack(spacing: 0) {
             ForEach(model.layers) { layer in
                 // Two taps cut to it; one tap previews it. (The double tap is listed first so
@@ -206,6 +302,8 @@ struct LanesView: View {
         let duration = model.duration
         let layers = model.layers
         let segments = model.segments
+        // Where B-roll covers the takes: their color stays off there.
+        let brollSpans: [(Double, Double)] = model.brollPieces.map { piece in (piece.start, piece.start + piece.length) }
         let soundtrack = model.soundtrack
         let selected = model.selected
         let dragging = model.dragging
@@ -397,7 +495,8 @@ struct LanesView: View {
                     context.fill(shape, with: .color(.black.opacity(0.55)))
                     let pictureHeight = band.height - EditMetrics.clipSoundHeight
                     for segment in segments where segment.layer == layer.id {
-                        let lit = CGRect(x: x(segment.start), y: band.minY, width: width(segment.end - segment.start),
+                      for part in LaneMetrics.uncovered(segment.start, segment.end, by: brollSpans) {
+                        let lit = CGRect(x: x(part.0), y: band.minY, width: width(part.1 - part.0),
                                          height: band.height).intersection(band)
                         guard !lit.isNull, lit.width > 0.5, lit.maxX > 0, lit.minX < size.width else { continue }
                         var bright = context
@@ -411,6 +510,7 @@ struct LanesView: View {
                             endPoint: CGPoint(x: max(lit.maxX, lit.minX + 1), y: lit.midY)))
                         bright.fill(Path(CGRect(x: lit.minX, y: lit.minY, width: min(4, lit.width), height: pictureHeight)),
                                     with: .color(tint))
+                      }
                     }
                     context.stroke(shape, with: .color(tint.opacity(0.8)), lineWidth: 1)
                 } else {
@@ -419,7 +519,8 @@ struct LanesView: View {
 
                     // Where this video is the one that shows.
                     for segment in segments where segment.layer == layer.id {
-                        let lit = CGRect(x: x(segment.start), y: top + 4, width: width(segment.end - segment.start),
+                      for part in LaneMetrics.uncovered(segment.start, segment.end, by: brollSpans) {
+                        let lit = CGRect(x: x(part.0), y: top + 4, width: width(part.1 - part.0),
                                          height: laneHeight - 8)
                         // creatrr's color coding: the color fades left to right, with a solid stripe
                         // where this video starts showing (right on the cut line).
@@ -429,6 +530,7 @@ struct LanesView: View {
                             endPoint: CGPoint(x: max(lit.maxX, lit.minX + 1), y: lit.midY)))
                         context.fill(Path(CGRect(x: lit.minX, y: lit.minY, width: min(4, lit.width), height: lit.height)),
                                      with: .color(tint))
+                      }
                     }
                 }
                 if !filmed {

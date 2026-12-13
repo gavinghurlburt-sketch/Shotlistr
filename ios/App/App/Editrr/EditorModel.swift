@@ -2938,6 +2938,81 @@ final class EditorModel {
         scheduleSave()
     }
 
+    /// Turns a take into B-roll. Its footage joins the B-roll bin, the stretches it showed become
+    /// B-roll pieces of the same footage (so the picture stays as it was), and its lane goes, like
+    /// Delete (the takes under those pieces fill in). Can't be undone, so the screen asks first.
+    func makeBroll(fromTake index: Int) {
+        guard kind == .performance, busy == nil, layers.indices.contains(index), layers.count > 1,
+              brollClips.count < Self.maxBroll else { return }
+        let layer = layers[index]
+        guard videoSources.indices.contains(layer.video) else { return }
+        pause()
+        let media = OverlayMedia(asset: layer.asset, track: layer.track, trackStart: layer.trackStart,
+                                 videoLength: layer.length, orientation: layer.orientation,
+                                 size: layer.displaySize, thumbnail: layer.thumbnail)
+        let clip = SavedOverlay(source: videoSources[layer.video], isVideo: true, start: 0, length: layer.length)
+        brollMedia[clip.id] = media
+        brollClips.append(clip)
+
+        // Where it showed (and no B-roll is there already): a piece each, same footage.
+        let had = brollPieces
+        var spans: [(Double, Double)] = []
+        for piece in had { spans.append((piece.start, piece.start + piece.length)) }
+        let room = Self.maxBrollPieces - had.count
+        let speed = max(layer.speed, 0.01)
+        var pieces: [SavedOverlay] = []
+        for segment in segments where segment.layer == index {
+            for part in LaneMetrics.uncovered(segment.start, segment.end, by: spans) {
+                let length = part.1 - part.0
+                guard pieces.count < room, length > 0.05 else { continue }
+                var trim = (part.0 - layer.offset) / speed
+                trim = min(max(0, trim), max(0, layer.length - length - 0.05))
+                var piece = clip
+                piece.id = UUID()
+                piece.broll = clip.id
+                piece.onTrack = true
+                piece.tail = nil
+                piece.start = part.0
+                piece.length = length
+                piece.trimStart = trim
+                piece.x = 0.5
+                piece.y = 0.5
+                piece.scale = 1
+                piece.hidden = false
+                piece.keys = nil
+                piece.maskKeys = nil
+                piece.mask = OverlayMask()
+                pieces.append(piece)
+            }
+        }
+        setBrollPieces(had + pieces)
+        deleteVideo(index)
+        notice = "Video \(index + 1) is B-roll now, at the bottom of the timeline. Auto edit cuts it in where your edit needs variety."
+    }
+
+    /// A B-roll piece's whole clip: its video, the asset time of its first frame and its length.
+    /// Nil for a photo.
+    func brollFootage(_ id: UUID) -> (asset: AVAsset, trackStart: Double, length: Double)? {
+        guard let media = overlayMedia[id], let asset = media.asset, media.videoLength > 0 else { return nil }
+        return (asset, media.trackStart, media.videoLength)
+    }
+
+    /// The slice editor: which part of its clip (seconds in) this B-roll piece shows. Undo takes
+    /// it back. (A new Auto edit places B-roll afresh.)
+    func setBrollTrim(_ id: UUID, to seconds: Double) {
+        guard busy == nil, let index = overlays.firstIndex(where: { $0.id == id }), overlays[index].isBroll,
+              let footage = brollFootage(id) else { return }
+        let latest = max(0, footage.length - overlays[index].length - 0.05)
+        let next = min(max(0, seconds), latest)
+        guard abs(next - overlays[index].trimStart) > 0.001 else { return }
+        pause()
+        history.append(snapshot())
+        future = []
+        overlays[index].trimStart = next
+        rebuildAll()
+        scheduleSave()
+    }
+
     /// B-roll pieces for an Auto edit: which stretches (see AutoEditor.brollSpots) and which part
     /// of which clip in each. Each clip takes its turn, and a clip used again shows a new part.
     private func makeBrollPieces(times: [Double], to: Double, picks: [Int], takes: Int,

@@ -646,6 +646,8 @@ struct EditingView: View {
     @State private var coloring: Int?
     /// The video waiting on "Delete video N?" (it can't be undone).
     @State private var deletingVideo: Int?
+    /// The take about to become B-roll (asks first: it can't be undone).
+    @State private var brollingVideo: Int?
     /// Picking a photo or video to put on top, and the Mask sheet.
     @State private var overlayPicking = false
     @State private var overlayItems: [PhotosPickerItem] = []
@@ -845,7 +847,8 @@ struct EditingView: View {
             } else if onPerformancePage {
                 // Grows out of the performance track, and shrinks back into it on Done.
                 LanesView(model: model)
-                    .frame(height: LaneMetrics.height(layers: model.laneCount, tall: tallTracks))
+                    .frame(height: LaneMetrics.height(layers: model.laneCount, tall: tallTracks,
+                                                      broll: !model.brollPieces.isEmpty))
                     .transition(.scale(scale: 0.5, anchor: .top).combined(with: .opacity))
             } else {
                 EditTimeline(model: model) { addition in
@@ -1541,6 +1544,22 @@ struct EditingView: View {
                         .presentationCompactAdaptation(.popover)
                     }
                 lockTool
+                // The take becomes B-roll: it leaves the lanes for the B-roll row at the bottom.
+                ToolItem(icon: "film.stack", text: "B-roll",
+                         enabled: model.layers.count > 1 && model.canAddBroll,
+                         spoken: "Make this video B-roll") { brollingVideo = index }
+                    .confirmationDialog("Make video \(index + 1) B-roll?",
+                                        isPresented: Binding(get: { brollingVideo == index },
+                                                             set: { if !$0 { brollingVideo = nil } }),
+                                        titleVisibility: .visible) {
+                        Button("Make it B-roll") {
+                            brollingVideo = nil
+                            model.makeBroll(fromTake: index)
+                        }
+                        Button("Cancel", role: .cancel) { brollingVideo = nil }
+                    } message: {
+                        Text("It moves to the B-roll row at the bottom. The spots it showed stay the same, and Auto edit cuts it in for variety. This can't be undone.")
+                    }
                 ToolItem(icon: "trash", text: "Delete", tint: Tint.bad, on: true,
                          enabled: model.layers.count > 1, spoken: "Delete this video") { deletingVideo = index }
                     .confirmationDialog("Delete video \(index + 1)?",
