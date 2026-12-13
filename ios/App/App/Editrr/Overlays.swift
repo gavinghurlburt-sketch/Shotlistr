@@ -184,8 +184,12 @@ struct SavedOverlay: Codable, Equatable, Identifiable, Sendable {
     /// these sit back to back from the performance's End, in list order, and make the video longer.
     /// Optional so older projects still open.
     var tail: Bool? = nil
+    /// A piece of B-roll that Auto edit cut in: which clip in the B-roll bin it shows. Nil for
+    /// everything you placed yourself. Auto edit swaps these out each time it runs.
+    var broll: UUID? = nil
 
     var isCutaway: Bool { onTrack == true }
+    var isBroll: Bool { broll != nil }
     var isTail: Bool { onTrack == true && tail == true }
 
     /// A clip on the main track fills the frame: its place and size become a zoom and move,

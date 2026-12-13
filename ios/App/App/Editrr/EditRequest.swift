@@ -60,6 +60,11 @@ enum EditRequestReader {
     }
 
     @Generable
+    enum BrollChoice {
+        case normal, none, more
+    }
+
+    @Generable
     struct Reading {
         @Guide(description: "False when the request only asks for transitions, effects or a color look and says nothing about cutting, pace, shots or which videos to show. True otherwise.")
         var recut: Bool
@@ -93,6 +98,8 @@ enum EditRequestReader {
         var slowZoom: Bool
         @Guide(description: "Where the transitions and effects go. loudParts: the chorus, drops or loud parts. quietParts: the verses or quiet parts. everyCut when the request doesn't say.")
         var effectsWhere: PlaceChoice
+        @Guide(description: "B-roll: extra footage that isn't the performance, also called vibe clips, cutaways or other shots. more when the request asks for more of it or for more variety. none when it asks for no b-roll or only the performance. normal otherwise.")
+        var broll: BrollChoice
     }
 
     /// What a typed request asked for.
@@ -118,7 +125,8 @@ enum EditRequestReader {
             video 6; "only take 6" or "just take 6" means only video 6. \
             Only list videos the request names or describes. \
             The request may also ask for transitions, effects or a color look. Leave each of those \
-            at none (or false) unless the request asks for it.
+            at none (or false) unless the request asks for it. A request about b-roll changes the \
+            cuts, so recut is true for it.
             """)
         let reading = try await session.respond(to: request, generating: Reading.self).content
         var style = AutoStyle()
@@ -141,6 +149,11 @@ enum EditRequestReader {
         if reading.allowAlike { style.avoidAlike = false }
         // Only some takes: none of them is also left out.
         style.lessOf.subtract(style.onlyOf)
+        switch reading.broll {
+        case .normal: style.broll = .some
+        case .none: style.broll = .none
+        case .more: style.broll = .more
+        }
 
         var fx = FXPlan()
         switch reading.transition {
@@ -178,7 +191,7 @@ enum EditRequestReader {
         case .quietParts: fx.place = .quietParts
         }
         // Asked for nothing but effects: keep the cuts. (Asked for nothing at all: recut.)
-        return Understood(style: style, fx: fx, recut: reading.recut || fx.isEmpty)
+        return Understood(style: style, fx: fx, recut: reading.recut || fx.isEmpty || style.broll != .some)
     }
 
     private static func amount(_ choice: AmountChoice, light: Double, strong: Double) -> Double {
@@ -241,6 +254,8 @@ enum EditRequestReader {
         }
         if style.evenly { parts.append("every video about equally") }
         if !style.avoidAlike { parts.append("cuts between look-alike takes too") }
+        if style.broll == .more { parts.append("more B-roll") }
+        if style.broll == .none { parts.append("no B-roll") }
         return parts.joined(separator: ", ")
     }
 }

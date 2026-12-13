@@ -664,6 +664,9 @@ struct EditingView: View {
     @State private var addingMore = false
     @State private var morePicking = false
     @State private var moreItems: [PhotosPickerItem] = []
+    /// The B-roll bin and Rate clips, both on the performance page.
+    @State private var brollOpen = false
+    @State private var ratingClips = false
     /// Picking a clip for the + at the end of the video track: it goes after everything.
     @State private var endPicking = false
     @State private var endItems: [PhotosPickerItem] = []
@@ -1422,6 +1425,27 @@ struct EditingView: View {
                 Button("From your gallery") { morePicking = true }
             } message: {
                 Text("They come in as new videos, lined up to the song. Your cuts stay as they are.")
+            }
+            // B-roll: clips that aren't the performance, for Auto edit to cut in anywhere.
+            ToolItem(icon: "film.stack", text: "B-roll", on: !model.brollClips.isEmpty,
+                     spoken: "B-roll: clips that aren't the performance, which Auto edit cuts in for variety") {
+                model.pause()
+                brollOpen = true
+            }
+            .sheet(isPresented: $brollOpen) {
+                BrollSheet(model: model)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackground(.ultraThinMaterial)
+            }
+            // Rate clips: swipe each take right to use it more, left to use it less.
+            ToolItem(icon: "heart", text: "Rate clips", on: model.layers.contains { $0.rating != 0 },
+                     enabled: model.layers.count > 1 && model.busy == nil,
+                     spoken: "Rate clips: swipe each take right to use it more, left to use it less") {
+                model.pause()
+                ratingClips = true
+            }
+            .fullScreenCover(isPresented: $ratingClips) {
+                RateClipsView(model: model)
             }
             // Remix: another cut from the same takes, kept as its own post. This cut stays.
             ToolItem(icon: "square.stack.3d.up", text: "Remix", enabled: model.busy == nil,
@@ -3140,8 +3164,8 @@ struct AutoEditSheet: View {
             Text(keepCuts
                  ? "Keeps every cut where it is, so the rhythm stays, and picks which video shows in each. Say what you want, or leave it blank for a fresh mix."
                  : model.hasRange
-                 ? "Cuts between Start and End on the beat, to whichever video looks best: faces, close-ups, sharp and well lit."
-                 : "Cuts the whole song on the beat, to whichever video looks best: faces, close-ups, sharp and well lit.")
+                 ? "Cuts between Start and End on the beat, across all your takes, favoring faces, close-ups, sharp and well lit. Your B-roll goes in where it needs variety."
+                 : "Cuts the whole song on the beat, across all your takes, favoring faces, close-ups, sharp and well lit. Your B-roll goes in where it needs variety.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
@@ -3164,7 +3188,7 @@ struct AutoEditSheet: View {
                 TextField("", text: $request,
                           prompt: Text(keepCuts
                                        ? "Optional: more close-ups, use all takes equally, more of take 6, only takes 2 and 3…"
-                                       : "Optional: faster cuts, use all takes equally, more of take 6, crossfades, black & white…")
+                                       : "Optional: faster cuts, more b-roll, use all takes equally, more of take 6, crossfades…")
                             .foregroundStyle(.white.opacity(0.45)),
                           axis: .vertical)
                     // Room for a few sentences: 5 lines tall, growing to 10.

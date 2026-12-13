@@ -40,6 +40,8 @@ struct Variation: Codable, Equatable, Identifiable {
     var lyricsPost = PostPlan()
     /// This cut without them (or just as it is, when the edit has no lyrics).
     var plainPost = PostPlan()
+    /// The B-roll Auto edit cut into this cut (each cut has its own). nil: none.
+    var broll: [SavedOverlay]?
 
     init(id: UUID = UUID(), name: String, cuts: [Cut]) {
         self.id = id
@@ -55,6 +57,7 @@ struct Variation: Codable, Equatable, Identifiable {
         cuts = (try? c.decodeIfPresent([Cut].self, forKey: .cuts)) ?? []
         lyricsPost = (try? c.decodeIfPresent(PostPlan.self, forKey: .lyricsPost)) ?? PostPlan()
         plainPost = (try? c.decodeIfPresent(PostPlan.self, forKey: .plainPost)) ?? PostPlan()
+        broll = try? c.decodeIfPresent([SavedOverlay].self, forKey: .broll)
     }
 
     func plan(lyrics: Bool) -> PostPlan { lyrics ? lyricsPost : plainPost }

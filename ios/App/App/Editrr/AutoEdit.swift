@@ -105,6 +105,30 @@ struct AutoStyle: Equatable, Sendable {
     var alike: [Int: Set<Int>] = [:]
     /// Shuffle: a number that makes a different (but still good) cut each time. Nil: the best cut.
     var shuffle: UInt64? = nil
+    /// How much B-roll (from the B-roll bin) to cut in.
+    var broll: BrollAmount = .some
+    /// Takes you rated (Rate clips): swiped right, used more; swiped left, used less (never left
+    /// out). Filled in from the takes each time Auto edit runs, never typed.
+    var liked: Set<Int> = []
+    var lower: Set<Int> = []
+}
+
+/// How busy a song section's cuts should be, from its name: 1 for a chorus, hook or drop, -1 for
+/// a verse, intro, outro or breakdown, 0 for anything else (a pre-chorus, a bridge).
+enum SectionEnergy {
+    static func of(_ name: String) -> Int {
+        let words = name.lowercased()
+        if words.contains("pre") { return 0 }
+        for busy in ["chorus", "hook", "drop", "refrain", "climax"] where words.contains(busy) { return 1 }
+        for calm in ["verse", "intro", "outro", "breakdown", "interlude"] where words.contains(calm) { return -1 }
+        return 0
+    }
+}
+
+/// How much B-roll Auto edit cuts in. `some`: where the edit would repeat itself or nobody's
+/// singing. `more`: a lot more, because the request asked for it.
+enum BrollAmount: Equatable, Sendable {
+    case some, none, more
 }
 
 /// Dice that roll the same way for the same number, so one Shuffle is one fixed cut.
@@ -381,17 +405,30 @@ enum AutoEditor {
 
     /// Where to cut, between `from` and `to` (timeline seconds), following the beat when there is one.
     /// `loud` says whether a moment is one of the song's louder parts (where it cuts twice as often).
+    /// `energy`: the song's sections, when it has them (1 a chorus or hook, -1 a verse, intro or
+    /// outro, 0 anything else). They set the pace in place of loudness: fewer cuts in the verses,
+    /// more in the choruses.
     static func cutTimes(from: Double, to: Double, beats: [Double], barPhase: Int,
-                         style: AutoStyle, loud base: (Double) -> Bool) -> [Double] {
+                         style: AutoStyle, loud base: (Double) -> Bool,
+                         energy: ((Double) -> Int)? = nil) -> [Double] {
         let pace = style.pace
-        func loud(_ time: Double) -> Bool { style.fasterInLoudParts && base(time) }
+        // -1 calmer than the pace, 0 the pace, 1 busier. An even pace (asked for): always 0.
+        func level(_ time: Double) -> Int {
+            guard style.fasterInLoudParts else { return 0 }
+            if let energy { return energy(time) }
+            return base(time) ? 1 : 0
+        }
         var dice = style.shuffle.map { ShuffleDice($0) }
         var times = [from]
         guard beats.count >= 8 else {
             var at = from + pace.seconds
             while at < to - 0.5 {
                 times.append(at)
-                at += loud(at) ? pace.seconds / 2 : pace.seconds
+                switch level(at) {
+                case 1: at += pace.seconds / 2
+                case -1: at += pace.seconds * 1.5
+                default: at += pace.seconds
+                }
             }
             return times
         }
@@ -407,7 +444,12 @@ enum AutoEditor {
             } else if times.count == 1 {
                 times[0] = from            // the start stays where it is
             }
-            var step = loud(time) ? max(2, pace.beats / 2) : pace.beats
+            var step = pace.beats
+            switch level(time) {
+            case 1: step = max(2, pace.beats / 2)
+            case -1: step = min(8, pace.beats * 2)
+            default: break
+            }
             // Shuffle: now and then a cut comes a bar sooner or later, so each version feels new.
             if var roll = dice {
                 step = [step, step, step, min(8, step * 2), max(2, step / 2)].randomElement(using: &roll) ?? step
@@ -477,7 +519,15 @@ enum AutoEditor {
             if choices.contains(where: { !style.lessOf.contains($0.clip.layer) }) {
                 choices.removeAll { style.lessOf.contains($0.clip.layer) }
             }
-            let recent = Set(picks.suffix(2))
+            // A take that looks really bad here (dark, blurry, nobody in it) stays out while
+            // others look all right.
+            var top = 0.0
+            for choice in choices { top = max(top, choice.rating.score) }
+            let decent = choices.filter { $0.rating.score >= top * 0.35 }
+            if !decent.isEmpty { choices = decent }
+            var fewest = Int.max
+            for choice in choices { fewest = min(fewest, uses[choice.clip.layer, default: 0]) }
+            if fewest == Int.max { fewest = 0 }
             // Shuffle: each choice gets a little luck, so close calls go another way.
             let valued = choices.map { choice -> (clip: Clip, value: Double) in
                 var luck = 0.0
@@ -485,13 +535,16 @@ enum AutoEditor {
                     luck = Double.random(in: 0..<0.35, using: &roll)
                     dice = roll
                 }
-                var even = 0.0
-                if style.evenly {
-                    // All takes equally: the less a take has been on so far, the more it's wanted.
-                    let fewest = choices.map { uses[$0.clip.layer, default: 0] }.min() ?? 0
-                    even = -0.6 * Double(uses[choice.clip.layer, default: 0] - fewest)
-                }
-                return (choice.clip, value(choice.rating.score, choice.clip.layer, recent, uses, style) + luck + even)
+                // Every take gets its turn: the more a take has been on than the least used one,
+                // the less it's wanted, so the edit uses all of them instead of the best-looking
+                // one or two. All takes equally (asked for): much stronger. More of a take: weaker.
+                let extra = Double(uses[choice.clip.layer, default: 0] - fewest)
+                var weight = style.evenly ? 0.6 : 0.18
+                let favored = style.moreOf.contains(choice.clip.layer) || style.liked.contains(choice.clip.layer)
+                if favored && !style.evenly { weight = 0.09 }
+                if style.lower.contains(choice.clip.layer) && !style.evenly { weight = 0.27 }
+                let spread = -weight * extra
+                return (choice.clip, value(choice.rating.score, choice.clip.layer, picks, uses, style) + luck + spread)
             }
             let best = valued.max { $0.value < $1.value }
             let layer = best?.clip.layer ?? picks.last ?? clips.first?.layer ?? 0
@@ -501,12 +554,62 @@ enum AutoEditor {
         return picks
     }
 
-    private static func value(_ score: Double, _ layer: Int, _ recent: Set<Int>, _ uses: [Int: Int],
+    private static func value(_ score: Double, _ layer: Int, _ picks: [Int], _ uses: [Int: Int],
                               _ style: AutoStyle) -> Double {
         var value = score
         if style.moreOf.contains(layer) { value += 0.5 }
-        if recent.contains(layer) { value -= 0.12 }
-        if uses[layer, default: 0] == 0 { value += 0.05 }
+        // Rated "use more" (swiped right).
+        if style.liked.contains(layer) { value += 0.3 }
+        // Rated lower (swiped left): still used, just less.
+        if style.lower.contains(layer) { value -= 0.25 }
+        // On a moment ago: wanted less (the one just before can't come back at all).
+        let count = picks.count
+        if count >= 2 && picks[count - 2] == layer { value -= 0.2 }
+        if count >= 3 && picks[count - 3] == layer { value -= 0.1 }
+        // Not on yet: wanted more.
+        if uses[layer, default: 0] == 0 { value += 0.15 }
         return value
+    }
+
+    /// Which stretches get B-roll instead of a take (places in `times`). The ones where the edit
+    /// would repeat itself (only a take or two, or the same take again soon) and where nobody's
+    /// singing come first. Never the first stretch, never two in a row. `singing` says whether
+    /// words are sung between two times; `fits` whether some B-roll clip is long enough.
+    static func brollSpots(times: [Double], to: Double, picks: [Int], takes: Int, style: AutoStyle,
+                           singing: (Double, Double) -> Bool, fits: (Double) -> Bool) -> [Int] {
+        guard style.broll != .none, times.count >= 3, picks.count == times.count else { return [] }
+        var dice = style.shuffle.map { ShuffleDice($0 ^ 0xB5) }
+        var spots: [(index: Int, need: Double)] = []
+        for index in 1..<times.count {
+            let a = times[index]
+            let b = index + 1 < times.count ? times[index + 1] : to
+            let length = b - a
+            guard length >= 0.6, length <= 8, fits(length) else { continue }
+            var need = 0.0
+            if takes <= 2 { need += 1 }
+            var repeats = false
+            for back in max(0, index - 3)..<index where picks[back] == picks[index] { repeats = true }
+            if repeats { need += 1 }
+            if !singing(a, b) { need += 0.5 }
+            // A little luck spreads close calls across the song (always the same without Shuffle).
+            if var roll = dice {
+                need += Double.random(in: 0..<0.3, using: &roll)
+                dice = roll
+            } else {
+                need += Double((index * 7919) % 13) / 60
+            }
+            spots.append((index, need))
+        }
+        let more = style.broll == .more
+        let wanted = max(more ? 1 : 0, Int((Double(times.count) * (more ? 0.3 : 0.12)).rounded()))
+        let floor = more ? 0.0 : 0.5
+        spots.sort { $0.need > $1.need }
+        var chosen: Set<Int> = []
+        for spot in spots where spot.need >= floor {
+            if chosen.count >= wanted { break }
+            if chosen.contains(spot.index - 1) || chosen.contains(spot.index + 1) { continue }
+            chosen.insert(spot.index)
+        }
+        return chosen.sorted()
     }
 }

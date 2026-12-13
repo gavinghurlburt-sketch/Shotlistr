@@ -186,6 +186,8 @@ struct Layer: Identifiable {
     var muted = false
     /// Its own sound with the voice isolated (nil: as recorded). Plays in place of `audio`.
     var voice: VoiceTrack? = nil
+    /// Rate clips: 1 used more (swiped right), -1 used less (swiped left), 0 not rated.
+    var rating = 0
 
     /// Timeline seconds where the kept part of the clip starts and ends (can run past 0...duration).
     var clipStart: Double { offset + trimStart }
@@ -410,21 +412,35 @@ enum TimelineBuilder {
         }
         if !problems.isEmpty { print("editrr timeline problems:", problems.joined(separator: "; ")) }
 
-        // Video overlays: each on its own track, silent, where it sits on the timeline.
+        // Video overlays: each on its own track, silent, where it sits on the timeline. B-roll
+        // pieces of the same clip share one track (in time order, one after another), so lots of
+        // them stay light.
         var overlayTracks: [UUID: CMPersistentTrackID] = [:]
-        for overlay in overlays where overlay.isVideo {
+        var shared: [UUID: (track: AVMutableCompositionTrack, end: Double)] = [:]
+        let videoOverlays = overlays.filter(\.isVideo).sorted { $0.start < $1.start }
+        for overlay in videoOverlays {
             guard let source = media[overlay.id], let sourceTrack = source.track else { continue }
             let from = max(0, overlay.start)
             let to = min(total, overlay.end, overlay.start + source.videoLength - overlay.trimStart)
-            guard to - from > 0.05,
-                  let track = composition.addMutableTrack(withMediaType: .video,
-                                                          preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+            guard to - from > 0.05 else { continue }
             let skip = overlay.trimStart + (from - overlay.start)
+            let range = CMTimeRange(start: time(source.trackStart + skip), duration: time(to - from))
+            if let key = overlay.broll, let entry = shared[key], entry.end <= from + 0.001 {
+                do {
+                    try entry.track.insertTimeRange(range, of: sourceTrack, at: time(from))
+                    shared[key] = (entry.track, to)
+                    overlayTracks[overlay.id] = entry.track.trackID
+                    continue
+                } catch {
+                    // Falls through to a track of its own.
+                }
+            }
+            guard let track = composition.addMutableTrack(withMediaType: .video,
+                                                          preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             do {
-                try track.insertTimeRange(
-                    CMTimeRange(start: time(source.trackStart + skip), duration: time(to - from)),
-                    of: sourceTrack, at: time(from))
+                try track.insertTimeRange(range, of: sourceTrack, at: time(from))
                 overlayTracks[overlay.id] = track.trackID
+                if let key = overlay.broll, shared[key] == nil { shared[key] = (track, to) }
             } catch {
                 composition.removeTrack(track)
             }
@@ -480,9 +496,11 @@ enum TimelineBuilder {
             return (max(0, overlay.start), min(total, overlay.end))
         }
         let spans = overlays.compactMap { overlay in overlaySpan(overlay).map { (overlay, $0) } }
-        for (_, span) in spans where span.1 > span.0 {
+        for (overlay, span) in spans where span.1 > span.0 {
             marks.insert(span.0)
             marks.insert(span.1)
+            // A video overlay is read from a moment before it shows, like the takes.
+            if built.overlayTracks[overlay.id] != nil, span.0 - warmUp > 0 { marks.insert(span.0 - warmUp) }
         }
         func overlaysAt(_ time: Double) -> [OverlayRef] {
             spans.filter { time > $0.1.0 && time < $0.1.1 }.map { entry in
@@ -502,6 +520,11 @@ enum TimelineBuilder {
                 guard let layer = segment.layer, segment.end > from + 0.0005,
                       segment.start < to + warmUp - 0.0005,
                       let track = built.tracks[layer]?.trackID else { continue }
+                if !found.contains(track) { found.append(track) }
+            }
+            for (overlay, span) in spans {
+                guard span.1 > from + 0.0005, span.0 < to + warmUp - 0.0005,
+                      let track = built.overlayTracks[overlay.id] else { continue }
                 if !found.contains(track) { found.append(track) }
             }
             return found

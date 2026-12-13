@@ -129,6 +129,22 @@ final class EditorModel {
     var order: [Int] = []
     /// The most clips that can sit on the main track (added before or after a split).
     static let maxCutaways = 12
+    /// B-roll: clips that aren't the performance (a street, the crowd, your hands on the keys),
+    /// which Auto edit cuts in anywhere for variety. Where they were shot doesn't matter. Only
+    /// their source counts here; the pieces Auto edit places are clips on the main track with
+    /// `broll` set.
+    var brollClips: [SavedOverlay] = []
+    /// Each B-roll clip, opened.
+    var brollMedia: [UUID: OverlayMedia] = [:]
+    static let maxBroll = 12
+    /// The most B-roll pieces on the timeline at once.
+    static let maxBrollPieces = 40
+    /// Clips you put on the main track yourself (B-roll pieces don't count toward the limit).
+    var placedCutaways: Int { overlays.filter { $0.isCutaway && !$0.isBroll }.count }
+    /// The B-roll pieces Auto edit placed.
+    var brollPieces: [SavedOverlay] { overlays.filter(\.isBroll) }
+    /// Songs already nudged to get sections this time the app is open (asked once per song).
+    @ObservationIgnored private var sectionsNudged: Set<String> = []
     /// The overlay picked on the edit page (its tools show, and the video moves it).
     var overlayPick: UUID?
     /// Each overlay's small picture, for the timeline.
@@ -825,6 +841,8 @@ final class EditorModel {
         piecePick = nil
         overlayMedia = [:]
         overlayThumbs = [:]
+        brollClips = []
+        brollMedia = [:]
         busy = "Lining up your videos…"
         defer { busy = nil }
 
@@ -1225,6 +1243,9 @@ final class EditorModel {
         if shuffling { style.shuffle = UInt64.random(in: 1...UInt64.max) }
         // Alter edit with nothing typed: a fresh roll, so it comes out different.
         if keepCuts && typed.isEmpty { style.shuffle = UInt64.random(in: 1...UInt64.max) }
+        // Rate clips: the takes you swiped right on come up more, left less.
+        style.liked = Set(layers.filter { $0.rating > 0 }.map(\.id))
+        style.lower = Set(layers.filter { $0.rating < 0 }.map(\.id))
 
         // 1. One look a second at every clip (only what hasn't been looked at yet), 3 at a time.
         var wanted: [Int: Set<Int>] = [:]
@@ -1308,6 +1329,17 @@ final class EditorModel {
             }
         }
         let loud = loudTest(from: from, to: to)
+        // The song's sections, when it's a creatrr song that has them: fewer cuts in the verses,
+        // more in the choruses (in place of guessing from how loud it is).
+        let sections = songSections()
+        var energy: ((Double) -> Int)?
+        if let parts = sections?.parts, parts.count >= 2, parts.contains(where: { $0.energy != 0 }) {
+            energy = { time in
+                var level = 0
+                for part in parts where part.start <= time + 0.05 { level = part.energy }
+                return level
+            }
+        }
 
         // 3. Where to cut, and which video for each stretch. Tapped cuts land on the nearest beat
         // when one is close (a tap is usually a hair late), each on a whole frame.
@@ -1329,9 +1361,17 @@ final class EditorModel {
             }
             times = kept
         } else {
-            times = AutoEditor.cutTimes(from: from, to: to, beats: beats, barPhase: barPhase, style: style, loud: loud)
+            times = AutoEditor.cutTimes(from: from, to: to, beats: beats, barPhase: barPhase, style: style,
+                                        loud: loud, energy: energy)
         }
         let picks = AutoEditor.pick(times: times, to: to, clips: clips, looks: looks, style: style)
+        // B-roll: cut in where the edit would repeat itself, or as much as was asked for. Auto
+        // edit's earlier B-roll between Start and End comes off; your own clips stay.
+        let outside = brollPieces.filter { $0.start < from - 1e-3 || $0.start >= to - 1e-3 }
+        var takes: Set<Int> = []
+        for clip in clips { takes.insert(clip.layer) }
+        let newPieces = makeBrollPieces(times: times, to: to, picks: picks, takes: takes.count, style: style,
+                                        room: Self.maxBrollPieces - outside.count)
 
         // 4. Swap the new cuts in between In and Out; outside stays as it was.
         let showingAtEnd = cuts.last(where: { $0.time <= to + 1e-6 })?.layer
@@ -1359,9 +1399,24 @@ final class EditorModel {
 
         history.append(snapshot())
         cuts = cleaned
+        let brollChanged = setBrollPieces(outside + newPieces)
         previewing = nil
         selected = nil
         redraw()
+        if brollChanged { rebuildAll() }
+        // Said after the main message: B-roll, the song's sections, or a nudge to add them.
+        var after = ""
+        if !newPieces.isEmpty {
+            after += " B-roll went in \(newPieces.count == 1 ? "1 spot" : "\(newPieces.count) spots")."
+        } else if style.broll == .more && brollClips.isEmpty {
+            after += " There's no B-roll yet: add some with B-roll on the Performance page."
+        }
+        if energy != nil && !keepCuts && tapped == nil {
+            after += " It followed your song's sections: fewer cuts in the verses, more in the choruses."
+        } else if let sections, sections.parts.count < 2, !sectionsNudged.contains(sections.song) {
+            sectionsNudged.insert(sections.song)
+            after += " Add sections to your song to improve your assistant editor."
+        }
         let count = cleaned.filter { $0.time >= from - 1e-6 && $0.time < to - 1e-6 }.count
         let made = beats.isEmpty
             ? "Auto edit made \(count) cuts (no beat found, so evenly spaced). Undo takes it back."
@@ -1377,6 +1432,19 @@ final class EditorModel {
         } else {
             notice = understood.map { "Went with \($0). " + made + effects } ?? made + effects
         }
+        if let said = notice { notice = said + after }
+    }
+
+    /// The song's sections on the timeline, when this edit is to a creatrr song: where each starts
+    /// and how busy its cuts should be (SectionEnergy). Nil when it isn't a creatrr song.
+    private func songSections() -> (song: String, parts: [(start: Double, energy: Int)])? {
+        guard kind == .performance, let link = songLinks.first(where: { $0.music == nil }),
+              let song = CreatrrLibrary.songs().first(where: { $0.key == link.key }) else { return nil }
+        var parts: [(start: Double, energy: Int)] = []
+        for part in song.parts.sorted(by: { $0.time < $1.time }) {
+            parts.append((part.time + link.shift, SectionEnergy.of(part.name)))
+        }
+        return (song.key, parts)
     }
 
     // MARK: Tap the beat
@@ -1522,6 +1590,11 @@ final class EditorModel {
             kept.source = ProjectStore.adopt(overlay.source, into: id)
             return kept
         }
+        brollClips = brollClips.map { clip in
+            var kept = clip
+            kept.source = ProjectStore.adopt(clip.source, into: id)
+            return kept
+        }
         let now = Date()
         currentProject = SavedProject(id: id, name: name, created: now, updated: now, song: nil, songName: nil,
                                       videos: [], layers: [], cuts: [], duration: 0, inPoint: 0, outPoint: 0)
@@ -1540,13 +1613,16 @@ final class EditorModel {
             SavedLayer(video: $0.video, offset: $0.offset, trimStart: $0.trimStart, trimEnd: $0.trimEnd,
                        sync: $0.sync, alternatives: $0.alternatives, keyframes: $0.keyframes, color: $0.color,
                        speed: abs($0.speed - 1) > 0.001 ? $0.speed : nil, muted: $0.muted ? true : nil,
-                       voice: $0.voice != nil ? true : nil)
+                       voice: $0.voice != nil ? true : nil, rating: $0.rating != 0 ? $0.rating : nil)
         }
         project.cuts = cuts
         // The cut on screen keeps these cuts; the edit's other cuts (Remixes) keep their own.
         if var list = project.variations, !list.isEmpty {
             let active = project.activeVariation ?? list[0].id
-            if let index = list.firstIndex(where: { $0.id == active }) { list[index].cuts = cuts }
+            if let index = list.firstIndex(where: { $0.id == active }) {
+                list[index].cuts = cuts
+                list[index].broll = brollPieces.isEmpty ? nil : brollPieces
+            }
             project.variations = list
         }
         project.duration = duration
@@ -1571,6 +1647,7 @@ final class EditorModel {
         project.filterAmount = filter == .none || filterAmount >= 0.999 ? nil : filterAmount
         project.adjust = adjust.isOff ? nil : adjust
         project.songLinks = songLinks.isEmpty ? nil : songLinks
+        project.broll = brollClips.isEmpty ? nil : brollClips
         return project
     }
 
@@ -1705,6 +1782,7 @@ final class EditorModel {
                 layer.trimEnd = place.trimEnd
             }
             layer.muted = place.muted ?? false
+            layer.rating = place.rating ?? 0
             // The voice-isolated sound, if it was on (left as recorded if its file is gone).
             if place.voice == true {
                 let url = Self.voiceURL(layer, in: saved.id)
@@ -1772,8 +1850,22 @@ final class EditorModel {
         // Overlays: any whose picture or video is gone is left out.
         overlayMedia = [:]
         overlayThumbs = [:]
+        // The B-roll bin first, so its pieces on the timeline share each clip, opened once.
+        brollClips = []
+        brollMedia = [:]
+        for clip in saved.broll ?? [] {
+            guard let media = await OverlayLoader.reopen(clip, project: saved.id) else { continue }
+            brollMedia[clip.id] = media
+            brollClips.append(clip)
+        }
         var kept: [SavedOverlay] = []
         for overlay in saved.overlays ?? [] {
+            if let key = overlay.broll, let media = brollMedia[key] {
+                overlayMedia[overlay.id] = media
+                overlayThumbs[overlay.id] = media.thumbnail
+                kept.append(overlay)
+                continue
+            }
             guard let media = await OverlayLoader.reopen(overlay, project: saved.id) else { continue }
             overlayMedia[overlay.id] = media
             overlayThumbs[overlay.id] = media.thumbnail
@@ -1938,6 +2030,8 @@ final class EditorModel {
         piecePick = nil
         overlayMedia = [:]
         overlayThumbs = [:]
+        brollClips = []
+        brollMedia = [:]
         overlayPick = nil
         draggingOverlay = nil
         previewing = nil
@@ -2379,12 +2473,12 @@ final class EditorModel {
             guard let pick = editPick, layers.indices.contains(pick) else { return false }
             return videoRoom
         }
-        return clipAnchor != nil && cutaways.count < Self.maxCutaways
+        return clipAnchor != nil && placedCutaways < Self.maxCutaways
     }
 
     /// The + at the end of the video track can add one more.
     var canAddToEnd: Bool {
-        kind == .video ? videoRoom : cutaways.count < Self.maxCutaways
+        kind == .video ? videoRoom : placedCutaways < Self.maxCutaways
     }
 
     /// Split at the playhead: the picked overlay or clip there, else whatever is on the main track
@@ -2465,7 +2559,7 @@ final class EditorModel {
     private func splitOverlay(_ index: Int, at: Double) {
         let was = overlays[index]
         if was.isCutaway {
-            guard cutaways.count < Self.maxCutaways else {
+            guard was.isBroll || placedCutaways < Self.maxCutaways else {
                 notice = "\(Self.maxCutaways) clips is the most, so it can't be split again."
                 return
             }
@@ -2578,7 +2672,7 @@ final class EditorModel {
     /// Opens a picked photo or video as a clip for the main track (filling the frame). Nil when
     /// it couldn't be opened, or there's no room for another.
     private func openTrackClip(_ item: PhotosPickerItem) async -> (OverlayMedia, SavedOverlay)? {
-        guard cutaways.count < Self.maxCutaways else {
+        guard placedCutaways < Self.maxCutaways else {
             notice = "\(Self.maxCutaways) clips is the most."
             return nil
         }
@@ -2750,6 +2844,170 @@ final class EditorModel {
         notice = abs(speed - 1) < 0.001
             ? "Video \(index + 1) plays at normal speed again."
             : "Video \(index + 1) plays at \(Self.speedName(speed).lowercased())\(changed.sync == .unsure ? ". Check that it lines up." : ".")"
+    }
+
+    // MARK: B-roll
+
+    /// Puts these B-roll pieces on the timeline in place of the ones there (a piece whose clip
+    /// left the bin stays off). True when anything changed (the caller rebuilds).
+    @discardableResult
+    private func setBrollPieces(_ pieces: [SavedOverlay]) -> Bool {
+        let was = brollPieces
+        var placed: [SavedOverlay] = []
+        for piece in pieces {
+            guard let key = piece.broll, let media = brollMedia[key] else { continue }
+            overlayMedia[piece.id] = media
+            overlayThumbs[piece.id] = media.thumbnail
+            placed.append(piece)
+        }
+        guard placed != was else { return false }
+        overlays.removeAll(where: \.isBroll)
+        // Under everything, your own clips on the main track included.
+        overlays.insert(contentsOf: placed, at: 0)
+        if let id = overlayPick, overlay(id) == nil { overlayPick = nil }
+        return true
+    }
+
+    /// Rate clips: 1 used more (swiped right), -1 used less (left). Saved with the edit; used the
+    /// next time Auto edit, Shuffle or Remix runs.
+    func rateTake(_ index: Int, _ rating: Int) {
+        guard layers.indices.contains(index) else { return }
+        layers[index].rating = max(-1, min(1, rating))
+        scheduleSave()
+    }
+
+    var canAddBroll: Bool { brollClips.count < Self.maxBroll && busy == nil }
+
+    /// Adds picked photos and videos to the B-roll bin. Nothing goes on the timeline until Auto
+    /// edit cuts them in.
+    func addBroll(_ items: [PhotosPickerItem]) async {
+        guard busy == nil, !items.isEmpty else { return }
+        pause()
+        guard Disk.hasRoom(for: 300 * Disk.megabyte) else {
+            problem = Disk.fullMessage
+            return
+        }
+        busy = "Adding B-roll…"
+        defer { busy = nil }
+        var added = 0, failed = 0
+        for item in items {
+            guard brollClips.count < Self.maxBroll else { break }
+            guard let loaded = await OverlayLoader.open(item, project: currentProject?.id) else {
+                failed += 1
+                continue
+            }
+            brollMedia[loaded.0.id] = loaded.1
+            brollClips.append(loaded.0)
+            added += 1
+        }
+        scheduleSave()
+        problem = nil
+        if added == 0 {
+            problem = "That couldn't be opened. Try another photo or video."
+        } else {
+            let skipped = failed > 0 ? " \(failed) couldn't be opened." : ""
+            let full = items.count > added + failed ? " \(Self.maxBroll) is the most." : ""
+            notice = "Added \(added) to B-roll. Auto edit cuts it in where your edit needs variety, or type \u{201C}more b-roll\u{201D}.\(skipped)\(full)"
+        }
+    }
+
+    /// Takes a clip out of the B-roll bin, and its pieces off every cut of this edit's timeline.
+    func removeBroll(_ id: UUID) {
+        guard busy == nil else { return }
+        pause()
+        brollClips.removeAll { $0.id == id }
+        brollMedia[id] = nil
+        let before = snapshot()
+        let had = overlays.count
+        overlays.removeAll { $0.broll == id }
+        if overlays.count != had {
+            history.append(before)
+            future = []
+            if let pick = overlayPick, overlay(pick) == nil { overlayPick = nil }
+            rebuildAll()
+        }
+        // The other cuts (Remixes) lose its pieces too.
+        if var project = currentProject, var list = project.variations {
+            for index in list.indices {
+                list[index].broll = list[index].broll?.filter { $0.broll != id }
+                if list[index].broll?.isEmpty == true { list[index].broll = nil }
+            }
+            project.variations = list
+            currentProject = project
+        }
+        scheduleSave()
+    }
+
+    /// B-roll pieces for an Auto edit: which stretches (see AutoEditor.brollSpots) and which part
+    /// of which clip in each. Each clip takes its turn, and a clip used again shows a new part.
+    private func makeBrollPieces(times: [Double], to: Double, picks: [Int], takes: Int,
+                                 style: AutoStyle, room: Int) -> [SavedOverlay] {
+        let clips = brollClips.filter { brollMedia[$0.id] != nil }
+        guard !clips.isEmpty, room > 0 else { return [] }
+        func playable(_ clip: SavedOverlay) -> Double {
+            guard clip.isVideo else { return .infinity }
+            return max(0, (brollMedia[clip.id]?.videoLength ?? 0) - 0.05)
+        }
+        var longest = 0.0
+        for clip in clips { longest = max(longest, playable(clip)) }
+        // Your own clips on the main track stay; B-roll doesn't go over them.
+        let yours = overlays.filter { $0.isCutaway && !$0.isBroll && !$0.isTail }
+        let words = lyrics
+        let spots = AutoEditor.brollSpots(
+            times: times, to: to, picks: picks, takes: takes, style: style,
+            singing: { a, b in words.contains { $0.start < b && $0.end > a } },
+            fits: { length in longest >= length })
+        var dice = style.shuffle.map { ShuffleDice($0 ^ 0x5EED) }
+        var uses: [UUID: Int] = [:]
+        var cursor: [UUID: Double] = [:]
+        var lastClip: UUID?
+        var pieces: [SavedOverlay] = []
+        for index in spots {
+            guard pieces.count < room else { break }
+            let a = times[index]
+            let b = index + 1 < times.count ? times[index + 1] : to
+            let length = b - a
+            if yours.contains(where: { $0.start < b - 0.01 && $0.end > a + 0.01 }) { continue }
+            // The least used clip that's long enough, not the one just shown when there's another.
+            var best: SavedOverlay?
+            for clip in clips where playable(clip) >= length {
+                if clip.id == lastClip && clips.count > 1 { continue }
+                if let chosen = best, uses[chosen.id, default: 0] <= uses[clip.id, default: 0] { continue }
+                best = clip
+            }
+            guard let clip = best else { continue }
+            var trim = 0.0
+            if clip.isVideo {
+                let spare = playable(clip) - length
+                if let at = cursor[clip.id] {
+                    trim = at
+                } else if spare > 0, var roll = dice {
+                    trim = Double.random(in: 0...spare, using: &roll)
+                    dice = roll
+                }
+                if trim > spare { trim = 0 }
+                cursor[clip.id] = trim + length + 0.5
+            }
+            var piece = clip
+            piece.id = UUID()
+            piece.broll = clip.id
+            piece.onTrack = true
+            piece.tail = nil
+            piece.start = a
+            piece.length = length
+            piece.trimStart = trim
+            piece.x = 0.5
+            piece.y = 0.5
+            piece.scale = 1
+            piece.hidden = false
+            piece.keys = nil
+            piece.maskKeys = nil
+            piece.mask = OverlayMask()
+            pieces.append(piece)
+            uses[clip.id, default: 0] += 1
+            lastClip = clip.id
+        }
+        return pieces
     }
 
     // MARK: Overlays
@@ -6897,12 +7155,20 @@ final class EditorModel {
         project.makeCutsReal()
         guard project.activeVariation != cut,
               let target = project.variations?.first(where: { $0.id == cut }) else { return }
-        if let active = project.activeVariation { project.changeCut(active) { $0.cuts = cuts } }
+        let pieces = brollPieces
+        if let active = project.activeVariation {
+            project.changeCut(active) {
+                $0.cuts = cuts
+                $0.broll = pieces.isEmpty ? nil : pieces
+            }
+        }
         project.activeVariation = cut
         currentProject = project
         pause()
         let valid = target.cuts.filter { layers.indices.contains($0.layer) }
         cuts = valid.isEmpty ? [Cut(time: 0, layer: 0)] : valid
+        // Each cut has its own B-roll.
+        if setBrollPieces(target.broll ?? []) { rebuildAll() }
         history = []
         future = []
         previewing = nil
@@ -6921,8 +7187,14 @@ final class EditorModel {
         guard var project = currentProject else { return }
         project.makeCutsReal()
         let before = cuts
+        let piecesBefore = brollPieces
         let previous = project.activeVariation
-        if let previous { project.changeCut(previous) { $0.cuts = before } }
+        if let previous {
+            project.changeCut(previous) {
+                $0.cuts = before
+                $0.broll = piecesBefore.isEmpty ? nil : piecesBefore
+            }
+        }
         let number = (project.variations ?? [])
             .compactMap { Int($0.name.replacingOccurrences(of: "Remix ", with: "")) }.max() ?? 0
         let made = Variation(name: "Remix \(number + 1)", cuts: before)
@@ -6940,7 +7212,7 @@ final class EditorModel {
         }
         history = []
         future = []
-        guard cuts != before else {
+        guard cuts != before || brollPieces != piecesBefore else {
             // Nothing different came out: the Remix comes off again.
             currentProject?.variations?.removeAll { $0.id == made.id }
             currentProject?.activeVariation = previous

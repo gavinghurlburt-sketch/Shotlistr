@@ -27,6 +27,8 @@ struct SavedLayer: Codable, Equatable {
     var muted: Bool? = nil
     /// Its own sound plays with the voice isolated (nil: as recorded).
     var voice: Bool? = nil
+    /// Rate clips: 1 used more, -1 used less (nil: not rated).
+    var rating: Int? = nil
 }
 
 /// A named project: the song, the videos, where each sits, and every cut, keyframe and In/Out.
@@ -86,6 +88,9 @@ struct SavedProject: Codable, Equatable, Identifiable {
     /// The creatrr songs this edit's lyrics belong to (nil: none, or an older edit not yet linked).
     /// The song keeps the timing; the edit shows it and sends its changes back.
     var songLinks: [SongLink]?
+    /// B-roll: clips that aren't the performance, which Auto edit can cut in anywhere for variety
+    /// (only `source` and `isVideo` matter here). nil: none.
+    var broll: [SavedOverlay]?
 }
 
 /// Music or a sound effect added on the edit page (a file from Files, or a creatrr song or section).
