@@ -1756,6 +1756,17 @@ bitsperframe:             %d
     </div>
     <p class="sect">Help</p>
     <button type="button" id="tourReplayBtn2" class="btn small">Show the quick tour again</button>
+    <p class="sect" id="reportSect">Report a problem</p>
+    <textarea id="reportText" class="field" rows="3" style="width:100%" placeholder="What went wrong, and what were you doing just before?"></textarea>
+    <input type="file" id="reportShotInput" accept="image/*" hidden>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <label for="reportShotInput" class="btn small file-label" id="reportShotAdd">Add a screenshot</label>
+      <button type="button" id="reportShotDrop" class="btn small hidden">Remove screenshot</button>
+    </div>
+    <img id="reportShotPreview" class="hidden" alt="The screenshot you added" style="display:block;max-height:140px;max-width:100%;margin-top:8px;border-radius:12px">
+    <p class="muted small" id="reportWhat" style="margin:8px 0 0"></p>
+    <button type="button" id="reportSend" class="btn small primary" style="margin-top:8px" disabled>Send report</button>
+    <p class="muted small" id="reportSay" role="status" style="margin:8px 0 0"></p>
     <p class="sect">Suggestion box</p>
     <textarea id="feedbackText" class="field" rows="3" style="width:100%" placeholder="An idea, something that bugged you, anything. It goes straight to the person who makes creatrr."></textarea>
     <button type="button" id="feedbackSend" class="btn small" style="margin-top:8px" disabled>Send feedback</button>
@@ -1791,6 +1802,96 @@ bitsperframe:             %d
     offset = 0; setTimeout(function () { inner.style.transition = ""; inner.style.transform = ""; }, 460);
   }
   m.addEventListener("touchend", end); m.addEventListener("touchcancel", end);
+})();
+
+/* Report a problem: what's typed, an optional screenshot, the app and iOS versions and creatrr's last
+   error message go to creatrr's database (send-only: nobody can read reports from the app). It needs
+   no space on the phone, so it works even when saving doesn't. What's typed is kept until it's sent. */
+(function () {
+  var text = document.getElementById("reportText"); if (!text) return;
+  var send = document.getElementById("reportSend"), say = document.getElementById("reportSay");
+  var what = document.getElementById("reportWhat"), pick = document.getElementById("reportShotInput");
+  var add = document.getElementById("reportShotAdd"), drop = document.getElementById("reportShotDrop");
+  var preview = document.getElementById("reportShotPreview"), modal = document.getElementById("accountModal");
+  var DRAFT = "creatrr.reportDraft", shot = null, sending = false, device = null;
+  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function put(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function deviceId() {
+    if (device) return device;
+    device = get("creatrr.deviceId");
+    if (!device || device.length < 8 || device.length > 64) {
+      device = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+      put("creatrr.deviceId", device);
+    }
+    return device;
+  }
+  function lastError() {
+    var e = window.__creatrrLastError;
+    if (!e) { try { e = JSON.parse(get("creatrr.lastError") || "null"); } catch (x) { e = null; } }
+    return e && e.line ? String(e.line).slice(0, 400) : "";
+  }
+  function iosVersion() {
+    var m = /OS (\d+)_(\d+)(?:_(\d+))? like Mac OS X/.exec(navigator.userAgent || "");
+    return m ? "iOS " + m[1] + "." + m[2] + (m[3] ? "." + m[3] : "") : "";
+  }
+  async function appVersion() {
+    try {
+      var A = window.Cap && window.Cap.App;
+      if (A && A.getInfo && window.Cap.Capacitor.isNativePlatform()) { var i = await A.getInfo(); return (i.version || "?") + " (" + (i.build || "?") + ")"; }
+    } catch (e) {}
+    return "web";
+  }
+  function paint() {
+    var err = lastError();
+    what.textContent = "Sends what you type, the screenshot if you add one, your app and iOS versions, your account if you're signed in, and creatrr's last error message: " +
+      (err || "none") + ". Nothing from your projects, videos or lyrics.";
+    send.disabled = sending || !text.value.trim();
+    send.textContent = sending ? "Sending…" : "Send report";
+    drop.classList.toggle("hidden", !shot);
+    add.classList.toggle("hidden", !!shot);
+    preview.classList.toggle("hidden", !shot);
+  }
+  text.value = get(DRAFT) || "";
+  text.addEventListener("input", function () { put(DRAFT, text.value || null); say.textContent = ""; paint(); });
+  pick.addEventListener("change", async function () {
+    var f = pick.files && pick.files[0]; pick.value = "";
+    if (!f) return;
+    try {
+      var url = await fileToDataURL(f, 1280);
+      if (url.length > 1400000) url = await fileToDataURL(f, 800);
+      var b64 = url.split(",")[1] || "";
+      if (!/^\/9j\//.test(b64) || b64.length > 1400000) throw new Error("too big");
+      shot = b64; preview.src = url; say.textContent = "";
+    } catch (e) { shot = null; say.textContent = "That picture couldn't be added. Try a different screenshot."; }
+    paint();
+  });
+  drop.addEventListener("click", function () { shot = null; preview.removeAttribute("src"); paint(); });
+  send.addEventListener("click", async function () {
+    var message = text.value.trim(); if (!message || sending) return;
+    if (typeof sb === "undefined" || !sb) { say.textContent = "Reports can't be sent from this version. Use the suggestion box below instead."; return; }
+    sending = true; say.textContent = ""; paint();
+    try {
+      var args = { p_device_id: deviceId(), p_message: message.slice(0, 4000), p_app_version: await appVersion(),
+                   p_ios_version: iosVersion() || null, p_recent_error: lastError() || null, p_screenshot: shot };
+      var res = await Promise.race([sb.rpc("submit_problem_report", args),
+        new Promise(function (_, rej) { setTimeout(function () { rej(new Error("timed out")); }, 30000); })]);
+      if (res && res.error) throw res.error;
+      text.value = ""; put(DRAFT, null); shot = null; preview.removeAttribute("src");
+      say.textContent = "Sent. Thank you, it goes straight to the person who makes creatrr.";
+    } catch (e) {
+      var busy = e && (e.hint === "rate_limited" || /too many reports/i.test(e.message || ""));
+      say.textContent = busy ? "You've sent a few reports in the last hour. Try again a little later. What you typed is kept."
+                             : "It didn't send. Check your connection and tap Send report again. What you typed is kept.";
+    }
+    sending = false; paint();
+  });
+  if (modal) new MutationObserver(function () { if (!modal.classList.contains("hidden")) paint(); }).observe(modal, { attributes: true, attributeFilter: ["class"] });
+  paint();
+  /* opened from the "couldn't save" message: the account menu, scrolled to this */
+  window.openProblemReport = function () {
+    var btn = document.getElementById("accountBtn"); if (btn) btn.click();
+    setTimeout(function () { var h = document.getElementById("reportSect"); if (h) h.scrollIntoView({ block: "start", behavior: "smooth" }); paint(); }, 450);
+  };
 })();
 
 (function () {
@@ -2531,19 +2632,42 @@ function openAppDB() {
       if (!db.objectStoreNames.contains("projects")) db.createObjectStore("projects", { keyPath: "id" });
       if (!db.objectStoreNames.contains("tracks")) db.createObjectStore("tracks", { keyPath: "projectId" });
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => { dbPromise = null; reject(req.error); };
+    req.onsuccess = () => {
+      const db = req.result;
+      /* iOS can drop the connection (after time in the background, or when the phone is short on
+         memory). Forget it then, so the next save opens a fresh one instead of failing forever. */
+      db.onclose = () => { if (dbPromise === mine) dbPromise = null; };
+      db.onversionchange = () => { try { db.close(); } catch (e) {} if (dbPromise === mine) dbPromise = null; };
+      resolve(db);
+    };
+    req.onerror = () => { if (dbPromise === mine) dbPromise = null; reject(req.error); };
   });
+  const mine = dbPromise;
   return dbPromise;
 }
-function idb(store, mode, fn) {
+function resetAppDB() {
+  const old = dbPromise;
+  dbPromise = null;
+  if (old) old.then(db => { try { db.close(); } catch (e) {} }, () => {});
+}
+function idbOnce(store, mode, fn) {
   return openAppDB().then(db => new Promise((resolve, reject) => {
-    const tx = db.transaction(store, mode);
+    const tx = db.transaction(store, mode);   // throws if the connection was dropped; the promise turns that into a rejection
     const result = fn(tx);
     tx.oncomplete = () => resolve(result && "result" in result ? result.result : undefined);
     tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("The save was interrupted"));
   }));
+}
+/* One retry on a fresh connection. A failed write changes nothing, so the last good copy stays. */
+async function idb(store, mode, fn) {
+  try { return await idbOnce(store, mode, fn); }
+  catch (e) {
+    if (e && e.name === "QuotaExceededError") throw e;
+    resetAppDB();
+    await new Promise(r => setTimeout(r, 200));
+    return await idbOnce(store, mode, fn);
+  }
 }
 async function _localListProjects() {
   if (DEMO_MODE) return Array.from(demoProjects.values());
@@ -3189,17 +3313,48 @@ function scheduleSave() {
   saveTimer = setTimeout(persistNow, 400);
   if (BAND_CODE && typeof bandDirty === "function" && window.__bandReady) bandDirty();
 }
+/* The last thing that went wrong, in a line, for a problem report. Never any project content. */
+function noteAppError(what, e) {
+  const line = (what ? what + ": " : "") + ((e && e.name) || "Error") + ": " + String((e && e.message) || e || "").slice(0, 300);
+  window.__creatrrLastError = { line: line.slice(0, 400), at: new Date().toISOString() };
+  try { localStorage.setItem("creatrr.lastError", JSON.stringify(window.__creatrrLastError)); } catch (x) {}
+}
+/* A failed save keeps the last good copy and tries again on its own (2 s, 4 s, 8 s... up to a minute,
+   and whenever creatrr comes back on screen). Only if it keeps failing, and only when creatrr's own
+   page is on screen (not over Edits, which saves separately), does it say so, once. */
+let saveFails = 0, saveRetryTimer = null, saveTroubleSaid = false, saveTroubleWaiting = null;
 async function persistNow() {
   clearTimeout(saveTimer);
   if (!project) return;
   project.updatedAt = new Date().toISOString();
   try {
     await putProjectRecord(project);
+    saveFails = 0; saveTroubleWaiting = null;
+    clearTimeout(saveRetryTimer);
     setSaveStatus(DEMO_MODE ? "Demo — not saved" : "Saved");
   } catch (e) {
     console.error(e);
-    setSaveStatus("Not saved");
-    alert("Your changes couldn't be saved — this browser's storage may be full. Remove some reference images or download a backup.");
+    noteAppError("save", e);
+    saveFails++;
+    setSaveStatus("Not saved yet");
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = setTimeout(() => { if (project) persistNow(); }, Math.min(60000, 2000 * Math.pow(2, Math.min(saveFails, 6) - 1)));
+    if (saveFails >= 3 && !saveTroubleSaid) { saveTroubleWaiting = e; sayDueSaveTrouble(); }
+  }
+}
+function sayDueSaveTrouble() {
+  const e = saveTroubleWaiting;
+  if (!e || saveTroubleSaid || document.visibilityState !== "visible" || (typeof editsOpen !== "undefined" && editsOpen)) return;
+  saveTroubleSaid = true; saveTroubleWaiting = null;
+  const full = e && e.name === "QuotaExceededError";
+  const why = full
+    ? "creatrr is out of room to save your latest changes on this iPhone. It will keep trying. To make room, delete videos or apps you don't need in Settings > General > iPhone Storage."
+    : "creatrr couldn't save your latest changes yet. It will keep trying, so you don't need to do anything.";
+  const safe = " Edits saves separately, so your edits aren't affected.";
+  if (typeof openProblemReport === "function") {
+    if (confirm(why + safe + "\n\nSend a problem report so it gets fixed?")) openProblemReport();
+  } else {
+    alert(why + safe);
   }
 }
 function changed() { scheduleSave(); renderCurrent(); }
@@ -5795,11 +5950,11 @@ function tellNativeHome() {
 }
 /* is Edits (editrr) showing? It lights the Edits tab; tapping anything else in the header closes it first */
 var editsOpen = false;
-window.creatrrEditsShown = function (on) { editsOpen = !!on; paintHomeTabs(); };
+window.creatrrEditsShown = function (on) { editsOpen = !!on; paintHomeTabs(); if (!editsOpen) setTimeout(sayDueSaveTrouble, 400); };
 function paintHomeTabs() { document.querySelectorAll(".home-tabs .ht").forEach(b => b.classList.toggle("on", b.dataset.home === (editsOpen ? "edits" : homeMode))); }
 function closeEdits() {
   if (!editsOpen) return;
-  editsOpen = false; paintHomeTabs();
+  editsOpen = false; paintHomeTabs(); setTimeout(sayDueSaveTrouble, 400);
   try { window.webkit.messageHandlers.creatrrEditrr.postMessage("close"); } catch (x) {}
 }
 document.addEventListener("click", e => {
@@ -9449,7 +9604,10 @@ wireCut();
 applyTheme();
 updateTransportUI();
 window.addEventListener("pagehide", () => { if (project) persistNow(); });
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && project) persistNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && project) persistNow();
+  if (document.visibilityState === "visible") { if (saveFails && project) persistNow(); sayDueSaveTrouble(); }
+});
 (async function init() {
   if (BAND_CODE) { await bandBoot(); return; }
   await firstRunSetup();

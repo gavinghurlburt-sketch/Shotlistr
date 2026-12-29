@@ -67,10 +67,13 @@ Data collected, all "linked to the user", used only for **App Functionality**, *
 | User Content > Other User Content | projects, notes, shot lists, band link notes |
 | Identifiers > User ID | account + subscription |
 | Purchases > Purchase History | subscription status (Apple via RevenueCat) |
+| User Content > Customer Support | Report a problem: what the person types (plus a screenshot they pick, covered by Photos) |
+| Diagnostics > Other Diagnostic Data | Report a problem: app and iOS version and creatrr's last error message |
+| Identifiers > Device ID | Report a problem: a random id made by the app, only to limit how many reports one phone sends |
 
 Not collected (stay on the phone): videos and takes in the editor, camera and microphone recordings, speech-to-lyrics (Apple on-device), Auto edit typed requests (Apple Intelligence, on-device).
 Hook import frames go to Anthropic for a few seconds and aren't stored, so they count as not collected under Apple's definition, but the app asks permission first (guideline 5.1.2(i)) and the privacy policy names Anthropic.
-The app's PrivacyInfo.xcprivacy (ios/App/App/Editrr) lists the same six types.
+The app's PrivacyInfo.xcprivacy (ios/App/App/Editrr) lists the same nine types.
 
 ## Export compliance
 `ITSAppUsesNonExemptEncryption` is NO in Info.plist (standard HTTPS only), so App Store Connect won't ask.
